@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { getFullAlgorithmSummary, getPressureChartMetrics } from '../client/src/util/fullAlgorithmMetrics.js'
 import { getPressureMetricPointValues } from '../client/src/util/pressureMetrics.js'
+import { prepareCalibratedPressureMatrix } from '../client/src/util/pressureVisualization.js'
 
 const require = createRequire(import.meta.url)
 const { getCalibrationRuntime } = require('../util/calibrationRuntime')
@@ -60,7 +61,11 @@ for (const sensor of sensors) {
       }), rawBefore)
     }
     assert.deepEqual(actual.rawAdcArr, rawBefore)
-    assert.ok(actual.pressureArr.every(value => value === null))
+    assert.ok(actual.pressureArr.every(Number.isFinite))
+    assert.deepEqual(actual.pressureArr.slice().sort((a, b) => a - b), original.pointPressureKPa.flat().sort((a, b) => a - b))
+    const digits = prepareCalibratedPressureMatrix(actual.pressureArr, actual.matrixMeta.width, actual.matrixMeta.height)
+    assert.equal(digits.filter(value => value > 0).length, full.activePointCount)
+    assert.equal(Math.max(...digits), full.maxPressureKPa * 0.1)
     assert.ok(actual.forceArr.every(value => value === null))
   })
 

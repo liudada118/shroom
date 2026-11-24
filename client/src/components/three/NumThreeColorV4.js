@@ -8,6 +8,8 @@ import { isMoreMatrix } from '../../assets/util/util';
 import { NUMBER_TEXT_COLOR_ALPHA, beginDynamicColorFrame, jetWhite3NoWhite, setDynamicGammaColorEnabled } from '../../assets/util/line';
 import { isEndiBackVisibleCell, isEndiBackVisibleIndex } from '../../util/endiBackVisibleMask';
 import { normalizeVisualColorSetting } from '../../util/visualSettingStorage';
+import { buildPressureDigitPalette, formatPressureCell } from '../../util/pressureDigitAtlas';
+import { isPressureDisplayCellVisible } from '../../util/pressureDisplayInterpolation';
 
 function jet(min, max, x) {
   let red, g, blue;
@@ -46,16 +48,9 @@ function jet(min, max, x) {
   return rgb;
 }
 
-function normalizeDisplayValue(value, mode = 'adc') {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) return 0;
-  const atlasValue = numeric * 10;
-  return Math.max(0, Math.min(DIGIT_DISPLAY_MAX, Math.round(atlasValue)));
-}
-
 function getTextureColorMax(color) {
   const numeric = Number(color);
-  return Math.max(1, Math.min(255, Number.isFinite(numeric) ? numeric : 255));
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : 1;
 }
 
 function normalizeZoomScale(value) {
@@ -115,8 +110,8 @@ export default function NumThree(props) {
   const dataRef = useRef([]);
   const gridRef = useRef({ width: 0, height: 0 });
   const invertYRef = useRef(false);
-  const textureMaxRef = useRef(22);
-  const textureModeRef = useRef('adc');
+  const textureMaxRef = useRef(1);
+  const textureModeRef = useRef('pressure');
   const magnifierPosRef = useRef({ col: -1, row: -1 });
   const drawMagnifierRef = useRef(null);
   const magnifierZoomRef = useRef(1);
@@ -148,7 +143,7 @@ export default function NumThree(props) {
   // }
 
 
-  function createDigitSpriteSheetWithJet(value = 22, mode = 'adc') {
+  function createDigitSpriteSheetWithJet(value = 1, palette = buildPressureDigitPalette([null])) {
     const canvas = document.createElement("canvas");
     // document.body.appendChild(canvas)
     canvas.width = canvas.height = DIGIT_ATLAS_SIZE;
@@ -160,15 +155,15 @@ export default function NumThree(props) {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
 
-    for (let i = 0; i < DIGIT_ATLAS_COUNT; i++) {
+    for (let i = 0; i < palette.entries.length; i++) {
       const x = i % gridSize;
       const y = Math.floor(i / gridSize);
       const cx = x * cellSize;
       const cy = y * cellSize;
 
       // ✅ 计算背景颜色（与坐垫统一使用 jet 颜色映射）
-      const metricValue = i / 10;
-      const [r, g, b] = jetWhite3NoWhite(0, value, Math.min(metricValue, value));
+      const { text, value: metricValue } = palette.entries[i];
+      const [r, g, b] = jetWhite3NoWhite(0, value, Math.min(metricValue ?? 0, value));
       ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${NUMBER_TEXT_COLOR_ALPHA})`;
       ctx.fillRect(cx, cy, cellSize, cellSize);
 
@@ -176,7 +171,7 @@ export default function NumThree(props) {
       ctx.lineWidth = 3;
       ctx.strokeRect(cx + 1.5, cy + 1.5, cellSize - 3, cellSize - 3);
 
-      drawCellValue(ctx, metricValue.toFixed(1), cx, cy, cellSize);
+      drawCellValue(ctx, text, cx, cy, cellSize);
     }
 
     const tex = new THREE.CanvasTexture(canvas);
@@ -274,9 +269,11 @@ export default function NumThree(props) {
     };
 
     let currentTextureMax = getTextureColorMax(getSettingValue()?.color)
-    let currentTextureMode = 'adc'
+    let currentTextureMode = 'pressure'
     let currentTextureScope = ''
-    const texture = createDigitSpriteSheetWithJet(currentTextureMax, currentTextureMode);
+    let currentPalette = buildPressureDigitPalette([null]);
+    let currentPaletteData;
+    const texture = createDigitSpriteSheetWithJet(currentTextureMax, currentPalette);
     textureMaxRef.current = currentTextureMax;
     textureModeRef.current = currentTextureMode;
     // texture.flipY = false;
@@ -415,25 +412,30 @@ export default function NumThree(props) {
 
       const settingValue = getSettingValue()
       const { color, height, autoColor } = settingValue //pageRef.current.settingValue
-      const metricMode = 'adc'
+      const metricMode = 'pressure'
       const colorScope = `num-${matrixKey}-${metricMode}`
       setDynamicGammaColorEnabled(Boolean(autoColor), colorScope);
       const metricDataKey = matrixKey.includes('-') ? matrixKey.split('-').pop() : matrixKey
-      const sharedMetricData = props.metricData?.current?.adc?.[metricDataKey]
+      const metricFrame = props.metricData?.current
+      const sharedMetricData = metricFrame?.pressure?.[metricDataKey]
+      const backOutline = metricFrame?.endiBackOutline
       if (Array.isArray(sharedMetricData)) {
         data = sharedMetricData
       } else {
-        data = new Array(gridSize1 * gridSize2).fill(0)
+        data = new Array(gridSize1 * gridSize2).fill(null)
       }
       mesh.visible = data.some(Number.isFinite);
       dataRef.current = data;
       gridRef.current = { width: gridSize1, height: gridSize2 };
 
       const nextMax = getTextureColorMax(beginDynamicColorFrame(data, color, colorScope) ?? color);
-      if (currentTextureMax !== nextMax || currentTextureMode !== metricMode || currentTextureScope !== colorScope) {
-        console.log('colorChange')
+      const nextPalette = data === currentPaletteData ? currentPalette : buildPressureDigitPalette(data);
+      const paletteChanged = nextPalette.signature !== currentPalette.signature;
+      currentPaletteData = data;
+      currentPalette = nextPalette;
+      if (paletteChanged || currentTextureMax !== nextMax || currentTextureMode !== metricMode || currentTextureScope !== colorScope) {
         const oldTexture = material.uniforms.map.value
-        const texture = createDigitSpriteSheetWithJet(nextMax, metricMode)
+        const texture = createDigitSpriteSheetWithJet(nextMax, currentPalette)
         material.uniforms.map.value = texture
         if (oldTexture && oldTexture !== texture) oldTexture.dispose()
         textureMaxRef.current = nextMax
@@ -474,15 +476,17 @@ export default function NumThree(props) {
       for (let i = 0; i < count; i++) {
         const x = i % gridSize1;
         const y = Math.floor(i / gridSize1);
-        const isPaddingCell = false;
-        dummy.position.set((((gridSize2 - gridSize1) / 2) + x - (gridSize2 / 2 - 0.5)) / (gridSize2 / 2), (y - (gridSize2 / 2 - 0.5)) / (gridSize2 / 2), 0); // 居中
+        const isPaddingCell = systemType === 'endi'
+          && displayType === 'back2D'
+          && !isPressureDisplayCellVisible(backOutline?.[i] ?? isEndiBackVisibleIndex(i, gridSize1, gridSize2), data[i]);
+        dummy.position.set((2 * x + 1 - gridSize1) / gridSize, (2 * y + 1 - gridSize2) / gridSize, 0);
         dummy.scale.setScalar(isPaddingCell ? 0 : 1);
 
         // dummy.position.set((x ) / 32, (y ) / 32, 0);
         dummy.updateMatrix();
         mesh.setMatrixAt(i, dummy.matrix);
 
-        const d = normalizeDisplayValue(data[i], metricMode)//Math.floor(Math.random() * 256);
+        const d = currentPalette.indices[i] ?? 0;
         uvOffsets[i * 2] = (d % DIGIT_ATLAS_GRID) / DIGIT_ATLAS_GRID;
         uvOffsets[i * 2 + 1] = Math.floor(d / DIGIT_ATLAS_GRID) / DIGIT_ATLAS_GRID;
 
@@ -602,11 +606,12 @@ export default function NumThree(props) {
       const height = gridRef.current.height;
       if (!width || !height) return;
       const dataArr = dataRef.current || [];
+      const backOutline = props.metricData?.current?.endiBackOutline;
       const cells = getMagnifierCells(magnifierZoomRef.current);
       const center = Math.floor(cells / 2);
       const cellSize = canvas.width / cells;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      const colorMax = textureMaxRef.current || 22;
+      const colorMax = textureMaxRef.current || 1;
       ctx.font = `${Math.max(10, Math.floor(cellSize / 3))}px monospace`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -614,24 +619,28 @@ export default function NumThree(props) {
         for (let x = 0; x < cells; x++) {
           const gx = col + x - center;
           const gy = row + y - center;
-          const isPaddingCell = false;
+          const index = gy * width + gx;
+          const isPaddingCell = getSysType() === 'endi'
+            && getDisplayType() === 'back2D'
+            && gx >= 0 && gx < width
+            && gy >= 0 && gy < height
+            && !isPressureDisplayCellVisible(backOutline?.[index] ?? isEndiBackVisibleCell(gy, gx, width, height), dataArr[index]);
           if (isPaddingCell) {
             continue;
           }
-          let value = 0;
+          let value = null;
           if (gx >= 0 && gx < width && gy >= 0 && gy < height) {
-            value = dataArr[gy * width + gx] ?? 0;
+            value = dataArr[gy * width + gx];
           }
-          const rawValue = Number(value) || 0;
-          value = normalizeDisplayValue(rawValue, textureModeRef.current);
-          const [r, g, b] = applyMatrixColor(rawValue, colorMax);
+          const rawValue = Number.isFinite(value) ? value : null;
+          const [r, g, b] = applyMatrixColor(rawValue ?? 0, colorMax);
           ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${NUMBER_TEXT_COLOR_ALPHA})`;
           ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
           ctx.strokeStyle = 'rgba(0,0,0,0.4)';
           ctx.strokeRect(x * cellSize, y * cellSize, cellSize, cellSize);
           ctx.globalAlpha = 1;
           ctx.fillStyle = '#fff';
-          ctx.fillText(rawValue.toFixed(1), x * cellSize + cellSize / 2, y * cellSize + cellSize / 2);
+          ctx.fillText(formatPressureCell(rawValue), x * cellSize + cellSize / 2, y * cellSize + cellSize / 2);
         }
       }
       ctx.strokeStyle = '#fff';

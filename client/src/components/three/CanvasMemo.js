@@ -10,7 +10,8 @@ import {
   addSide,
 } from "../../util/util";
 import gsap from "gsap";
-import { jetWhite3, lineInterp, beginDynamicColorFrame, setDynamicGammaColorEnabled } from "../../assets/util/line";
+import { jetWhite3, beginDynamicColorFrame, setDynamicGammaColorEnabled } from "../../assets/util/line";
+import { interpolatePressureDisplay as lineInterp } from "../../util/pressureDisplayInterpolation";
 import { useEquipStore } from "../../store/equipStore";
 import { applyZoomBounds, animateCameraZoom, bindZoomValueSync, getZoomValueFromCamera } from "../../util/threeZoom";
 import { getThreeDisplaySettings } from "../../util/threeDisplayProcessing";
@@ -670,12 +671,13 @@ const Canvas = memo(React.forwardRef((props, refs) => {
     const { colorLimit, height, autoColor, mode } = getThreeDisplaySettings(store)
     const colorScope = `canvas-${store.systemType}-${mode}`
     setDynamicGammaColorEnabled(Boolean(autoColor), colorScope)
-    beginDynamicColorFrame(props.metricData?.current?.adc?.[store.systemType], colorLimit, colorScope)
+    beginDynamicColorFrame(props.metricData?.current?.pressure?.[store.systemType], colorLimit, colorScope)
     const numParticles = AMOUNTX * AMOUNTY;
     const positions = new Float32Array(numParticles * 3);
     const colors = new Float32Array(numParticles * 3);
 
-    const ndata1 = props.metricData?.current?.adc?.[store.systemType]
+    const ndata1 = props.metricData?.current?.pressure?.[store.systemType]
+    particles.material.opacity = Array.isArray(ndata1) && ndata1.some(Number.isFinite) ? 1 : 0
     if (!Array.isArray(ndata1) || ndata1.length !== sitnum1 * sitnum2) return
 
     let bigArrs = addSide(

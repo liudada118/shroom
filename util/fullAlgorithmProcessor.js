@@ -3,8 +3,9 @@
 const { createSensorSession } = require('./seatBackrestSession')
 const { getCalibrationRuntime } = require('./calibrationRuntime')
 
-const FULL_PROCESSING_VERSION = 'backend-force-area-v21-legacy-display-orientation'
+const FULL_PROCESSING_VERSION = 'backend-force-area-v22-calibrated-pressure-display'
 const FULL_RAW_DISPLAY_ORIENTATION = 'car-shanghai-v1'
+const FULL_BACKREST_DISPLAY_LAYOUT = 'car-shanghai-portrait'
 const FULL_ADC_PREPROCESSING = 'native-force-area-raw-adc-display'
 const FULL_DISTRIBUTION = 'force-over-area'
 const FULL_ALGORITHM_CONTRACT = 'seat-backrest-force-area-v1'
@@ -12,7 +13,8 @@ const LEGACY_FULL_PROCESSING_VERSION = 'backend-force-area-v19-v2110-raw-adc'
 const PREVIOUS_FULL_PROCESSING_VERSION = 'backend-full-seat-backrest-v18-v2110'
 const RAW_DISPLAY_PROCESSING_VERSIONS = [
   PREVIOUS_FULL_PROCESSING_VERSION, LEGACY_FULL_PROCESSING_VERSION,
-  'backend-force-area-v20-external-calibration-raw-adc', FULL_PROCESSING_VERSION,
+  'backend-force-area-v20-external-calibration-raw-adc',
+  'backend-force-area-v21-legacy-display-orientation', FULL_PROCESSING_VERSION,
 ]
 const SENSOR_TYPES = Object.freeze({
   'endi-sit': 'endi-23x23',
@@ -32,6 +34,34 @@ function rotateMatrix(matrix, turns) {
   return result
 }
 
+function getDisplayDirection(item) {
+  const direction = item.seatDisplayDirection
+  if (!direction || typeof direction !== 'object') return null
+  const degree = Number(direction.rotateDegree)
+  const rotateDegree = Number.isFinite(degree) ? ((Math.round(degree / 90) * 90) % 360 + 360) % 360 : 0
+  return {
+    left: direction.left !== false,
+    up: direction.up !== false,
+    rotateDegree: item.backrestDisplayLayout === FULL_BACKREST_DISPLAY_LAYOUT && rotateDegree % 180 ? 0 : rotateDegree,
+  }
+}
+
+function orientDisplay(matrix, direction) {
+  if (!direction) return matrix
+  let result = direction.rotateDegree ? rotateMatrix(matrix, direction.rotateDegree / 90) : matrix
+  if (!direction.left) result = result.map(row => row.slice().reverse())
+  if (!direction.up) result = result.slice().reverse()
+  return result
+}
+
+function rotateSavedDisplay(matrix, savedRotation, rotation, seatDirection) {
+  const delta = (rotation - savedRotation + 4) % 4
+  if (!delta) return matrix
+  // A single applied reflection reverses the sense of subsequent rotation.
+  const turns = seatDirection && seatDirection.left !== seatDirection.up ? 4 - delta : delta
+  return rotateMatrix(matrix, turns)
+}
+
 function forceOverAreaPressure(forceN, areaCm2) {
   return finiteOrNull(forceN) !== null && finiteOrNull(areaCm2) !== null && areaCm2 > 0
     ? 10 * forceN / areaCm2
@@ -44,6 +74,49 @@ function hasZeroBaseline(item) {
 
 function nativeDimensions(key) {
   return key === 'endi-sit' ? { rows: 23, cols: 23 } : { rows: 32, cols: 25 }
+}
+
+function isPortraitBackrest(key, item) {
+  return key === 'endi-back' && item.backrestDisplayLayout === FULL_BACKREST_DISPLAY_LAYOUT
+}
+
+function getLegacyBackrestLayout(key, item) {
+  if ((key !== 'endi-back' && key !== 'back') || item?.backrestDisplayLayout === FULL_BACKREST_DISPLAY_LAYOUT) return null
+  const width = Number(item?.matrixMeta?.width)
+  const height = Number(item?.matrixMeta?.height)
+  if (width !== 64 || height !== 50 || !Array.isArray(item.arr) || item.arr.length !== width * height) return null
+  const direction = getDisplayDirection(item)
+  // Transposition swaps legacy reflection axes. Reversing both axes keeps
+  // one saved left/right or up/down setting on its intended portrait axis.
+  const reverseAxes = direction !== null && direction.left !== direction.up
+  return { width, height, reverseAxes }
+}
+
+function transposeBackrestSelection(region, { width, height, reverseAxes }) {
+  const { xStart, xEnd, yStart, yEnd } = region
+  return {
+    ...region,
+    xStart: reverseAxes ? height - yEnd : yStart,
+    xEnd: reverseAxes ? height - yStart : yEnd,
+    yStart: reverseAxes ? width - xEnd : xStart,
+    yEnd: reverseAxes ? width - xStart : xEnd,
+    width: height,
+    height: width,
+  }
+}
+
+function orientNativeDisplay(key, matrix, rotation, direction, portrait) {
+  // car上海 displays the native backrest upright with a horizontal mirror.
+  // The seat instead includes the old serial adapter's half turn.
+  const display = portrait ? matrix.map(row => row.slice().reverse())
+    : rotateMatrix(matrix, rotation + (key === 'endi-sit' ? 2 : 0))
+  return orientDisplay(display, direction)
+}
+
+function displayDimensions(key, rotation, direction, portrait) {
+  const { rows, cols } = nativeDimensions(key)
+  const turns = (portrait ? 0 : rotation) + (direction?.rotateDegree ?? 0) / 90
+  return turns % 2 ? { height: cols * 2, width: rows * 2 } : { height: rows * 2, width: cols * 2 }
 }
 
 function decodeNativeRaw(raw, key) {
@@ -92,6 +165,8 @@ function interpolateRawPhysical(physical) {
 }
 
 function buildRawDisplayAdc(key, item, rotation = getAlgorithmOptions(item).rotation) {
+  const direction = getDisplayDirection(item)
+  const portrait = isPortraitBackrest(key, item)
   let physical = decodeNativeRaw(item.algorithmRawSourceFrame, key)
   if (!physical && validPhysical(item.algorithmPhysicalSourceFrame, key)) physical = item.algorithmPhysicalSourceFrame
   if (!physical && !hasZeroBaseline(item)) {
@@ -99,10 +174,7 @@ function buildRawDisplayAdc(key, item, rotation = getAlgorithmOptions(item).rota
     if (!physical && validPhysical(item.algorithmPhysicalFrame, key)) physical = item.algorithmPhysicalFrame
   }
   if (physical) {
-    const display = rotateMatrix(interpolateRawPhysical(physical), rotation)
-    // Match car上海's Endi seat layout. The old serial adapter included this
-    // 180° turn before display rotation; the native calibration input must not.
-    return key === 'endi-sit' ? rotateMatrix(display, 2) : display
+    return orientNativeDisplay(key, interpolateRawPhysical(physical), rotation, direction, portrait)
   }
   // V18 stored rawAdcArr as unfiltered source ADC. With tare enabled that
   // source was already baseline-subtracted and cannot recover pre-tare ADC.
@@ -114,15 +186,16 @@ function buildRawDisplayAdc(key, item, rotation = getAlgorithmOptions(item).rota
     && item.processing?.visualizationSource === 'raw-adc-before-zero-compensation-filter'
   const savedRotation = item.processing?.algorithmOptions?.rotation ?? item.algorithmMetrics?.displayRotation
   if ((!hasZeroBaseline(item) || knownPreZeroDisplay || declaredCsv)
-    && knownRawDisplay && savedRotation === rotation && Array.isArray(item.rawAdcArr)) {
-    const native = nativeDimensions(key)
-    const rows = rotation % 2 ? native.cols * 2 : native.rows * 2
-    const cols = rotation % 2 ? native.rows * 2 : native.cols * 2
+    && knownRawDisplay && (portrait || savedRotation === rotation || (direction && Number.isInteger(savedRotation)))
+    && Array.isArray(item.rawAdcArr)) {
+    const { height: rows, width: cols } = displayDimensions(key, savedRotation, direction, portrait)
     if (item.matrixMeta?.height === rows && item.matrixMeta?.width === cols
       && item.rawAdcArr.length === rows * cols && item.rawAdcArr.every((value) => (
       Number.isFinite(value) && value >= 0 && value <= 255
     ))) {
       const display = Array.from({ length: rows }, (_, row) => item.rawAdcArr.slice(row * cols, (row + 1) * cols))
+      if (portrait) return display
+      if (direction) return rotateSavedDisplay(display, savedRotation, rotation, direction)
       return key === 'endi-sit' && !declaredCsv && item.processing?.rawDisplayOrientation !== FULL_RAW_DISPLAY_ORIENTATION
         ? rotateMatrix(display, 2) : display
     }
@@ -159,8 +232,9 @@ function savedAlgorithmRuntime(item) {
     version,
     identity: metrics.identity || processing.algorithmIdentity,
     checksum: metrics.checksum || processing.algorithmChecksum,
-    formulaFile: processing.formulaFile || (version === '2.11.0' ? 'seatBackrestPressure_v2.11.0.js' : undefined),
-    formulaProfile: processing.formulaProfile || `seatBackrestPressure_v${version}`,
+    formulaFile: Object.hasOwn(processing, 'formulaFile') ? processing.formulaFile
+      : version === '2.11.0' ? 'seatBackrestPressure_v2.11.0.js' : undefined,
+    formulaProfile: Object.hasOwn(processing, 'formulaProfile') ? processing.formulaProfile : `seatBackrestPressure_v${version}`,
   }
 }
 
@@ -209,6 +283,7 @@ function fullProcessingMetadata(item, options, runtime) {
     calibrationMethod: 'complete-force-area-global-pressure',
     pressureMethod: 'force-over-area',
     visualizationSource: 'raw-adc-before-zero-compensation-filter',
+    pressureVisualizationSource: 'calibration-point-pressure',
     rawDisplayOrientation: FULL_RAW_DISPLAY_ORIENTATION,
     calibrationInputGrid: 'native-physical-before-interpolation',
     statisticsSource: 'algorithmMetrics',
@@ -220,18 +295,59 @@ function fullProcessingMetadata(item, options, runtime) {
 
 function rawDisplayState(key, item, options) {
   const matrix = buildRawDisplayAdc(key, item, options.rotation)
-  const native = nativeDimensions(key)
-  const height = options.rotation % 2 ? native.cols * 2 : native.rows * 2
-  const width = options.rotation % 2 ? native.rows * 2 : native.cols * 2
+  const seatDisplayDirection = getDisplayDirection(item)
+  const { height, width } = displayDimensions(key, options.rotation, seatDisplayDirection, isPortraitBackrest(key, item))
   const arr = matrix ? matrix.flat() : Array(height * width).fill(null)
   return {
     arr,
     rawAdcArr: arr.slice(),
+    ...(seatDisplayDirection ? { seatDisplayDirection } : {}),
     rawDisplayAvailable: Boolean(matrix),
     rawDisplayReason: matrix ? null : hasZeroBaseline(item)
       ? 'pre_zero_native_adc_missing'
       : 'raw_adc_source_missing',
     matrixMeta: { matrix_key: key, width, height, point_count: arr.length },
+  }
+}
+
+// V2.12 returns pointPressureKPa on the same native interpolated grid as
+// sourceMatrix. Only permute cell positions to match the canonical ADC view;
+// never interpolate, renormalize, round or derive per-cell pressure from F/A.
+function pressureDisplayState(key, item, output, options, preserveSaved = false) {
+  const native = nativeDimensions(key)
+  const rows = native.rows * 2
+  const cols = native.cols * 2
+  const source = output.pointPressureKPa
+  const direction = getDisplayDirection(item)
+  const portrait = isPortraitBackrest(key, item)
+  let matrix = null
+  if (Array.isArray(source) && source.length === rows && source.every(row => (
+    Array.isArray(row) && row.length === cols && row.every(value => Number.isFinite(value) && value >= 0)
+  ))) {
+    matrix = orientNativeDisplay(key, source, options.rotation, direction, portrait)
+  } else if (preserveSaved && item.pressureDisplayAvailable === true
+    && item.pressureDisplaySource === 'calibration-point-pressure'
+    && item.pressureDisplayOrientation === FULL_RAW_DISPLAY_ORIENTATION) {
+    const savedRotation = item.processing?.algorithmOptions?.rotation ?? item.algorithmMetrics?.displayRotation
+    const { height: savedRows, width: savedCols } = displayDimensions(key, savedRotation, direction, portrait)
+    if (Number.isInteger(savedRotation) && Array.isArray(item.pressureArr)
+      && item.pressureArr.length === rows * cols
+      && item.matrixMeta?.height === savedRows && item.matrixMeta?.width === savedCols
+      && item.pressureArr.every(value => Number.isFinite(value) && value >= 0)) {
+      const saved = Array.from({ length: savedRows }, (_, row) => (
+        item.pressureArr.slice(row * savedCols, (row + 1) * savedCols)
+      ))
+      matrix = portrait ? saved : rotateSavedDisplay(saved, savedRotation, options.rotation, direction)
+    }
+  }
+  return {
+    pressureArr: matrix ? matrix.flat() : Array(rows * cols).fill(null),
+    pressureDisplayAvailable: Boolean(matrix),
+    pressureDisplayReason: matrix ? null : preserveSaved
+      ? 'historical_point_pressure_not_recorded' : 'algorithm_point_pressure_missing',
+    pressureDisplaySource: 'calibration-point-pressure',
+    pressureDisplayOrientation: FULL_RAW_DISPLAY_ORIENTATION,
+    pressureUnit: 'kPa',
   }
 }
 
@@ -243,6 +359,11 @@ function unavailableFullAlgorithmItem(key, item, reason, runtime = getCalibratio
     ...item,
     ...display,
     pressureArr: missing.slice(),
+    pressureDisplayAvailable: false,
+    pressureDisplayReason: reason,
+    pressureDisplaySource: 'calibration-point-pressure',
+    pressureDisplayOrientation: FULL_RAW_DISPLAY_ORIENTATION,
+    pressureUnit: 'kPa',
     forceArr: missing.slice(),
     pointAreaArr: missing.slice(),
     calibrationValidMask: arr.map(() => 0),
@@ -270,14 +391,14 @@ function unavailableFullAlgorithmItem(key, item, reason, runtime = getCalibratio
   }
 }
 
-function buildFullAlgorithmItem(key, item, output, options, runtime) {
+function buildFullAlgorithmItem(key, item, output, options, runtime, preserveSavedPressure = false) {
   const display = rawDisplayState(key, item, options)
   const missing = display.arr.map(() => null)
   return {
     ...item,
     ...display,
     calibrationAdcArr: output.displayAdcMatrix?.flat() ?? item.calibrationAdcArr ?? [],
-    pressureArr: missing.slice(),
+    ...pressureDisplayState(key, item, output, options, preserveSavedPressure),
     forceArr: missing.slice(),
     pointAreaArr: missing.slice(),
     calibrationValidMask: display.arr.map((value) => Number.isFinite(value) && value > 0 ? 1 : 0),
@@ -290,7 +411,7 @@ function buildFullAlgorithmItem(key, item, output, options, runtime) {
       identity: runtime.identity,
       checksum: runtime.checksum,
       sensorType: SENSOR_TYPES[key],
-      status: 'complete',
+      status: preserveSavedPressure ? item.algorithmMetrics.status : 'complete',
       pressureMethod: 'force-over-area',
       timestampMs: output.timestampMs,
       displayRotation: options.rotation,
@@ -352,7 +473,7 @@ function canUpgradeFullAlgorithmItem(key, item) {
   return isFullAlgorithmSensor(key)
     && RAW_DISPLAY_PROCESSING_VERSIONS.includes(item.processing?.version)
     && isFullAlgorithmMetrics(item.algorithmMetrics)
-    && item.algorithmMetrics.status === 'complete'
+    && ['complete', 'unavailable'].includes(item.algorithmMetrics.status)
     && Boolean(item.algorithmMetrics.areaMetrics)
     && !hasFullAlgorithmResult(item)
 }
@@ -365,7 +486,7 @@ function upgradeFullAlgorithmItem(key, item) {
     forceMetrics: previous.forceMetrics,
     areaMetrics: previous.areaMetrics,
     pressureMetrics: previous.pressureMetrics,
-  }, { ...item.processing.algorithmOptions, ...getAlgorithmOptions(item) }, savedAlgorithmRuntime(item))
+  }, { ...item.processing.algorithmOptions, ...getAlgorithmOptions(item) }, savedAlgorithmRuntime(item), true)
   upgraded.processing.upgradedFrom = item.processing.version
   return upgraded
 }
@@ -385,7 +506,13 @@ function hasFullAlgorithmResult(item) {
     && ['pressureArr', 'forceArr', 'pointAreaArr', 'calibrationValidMask'].every((field) => (
       Array.isArray(item[field]) && item[field].length === item.arr.length
     ))
-    && ['pressureArr', 'forceArr', 'pointAreaArr'].every((field) => item[field].every((value) => value === null))
+    && typeof item.pressureDisplayAvailable === 'boolean'
+    && item.pressureDisplaySource === 'calibration-point-pressure'
+    && item.pressureDisplayOrientation === FULL_RAW_DISPLAY_ORIENTATION
+    && item.pressureUnit === 'kPa'
+    && item.pressureArr.every(value => item.pressureDisplayAvailable
+      ? Number.isFinite(value) && value >= 0 : value === null)
+    && ['forceArr', 'pointAreaArr'].every((field) => item[field].every((value) => value === null))
 }
 
 // Rebuild stale stored sequences in their original order, with independent
@@ -476,8 +603,10 @@ function captureAlgorithmZeroBaselines(dataMap) {
 
 module.exports = {
   FULL_PROCESSING_VERSION, FULL_RAW_DISPLAY_ORIENTATION, FULL_ADC_PREPROCESSING, FULL_DISTRIBUTION, FULL_ALGORITHM_CONTRACT,
+  FULL_BACKREST_DISPLAY_LAYOUT,
   isFullAlgorithmSensor, isFullAlgorithmMetrics, processFullAlgorithmItem, hasFullAlgorithmResult,
   forceOverAreaPressure, getPressureChartMetrics, buildRawDisplayAdc, upgradeFullAlgorithmItem,
+  getLegacyBackrestLayout, transposeBackrestSelection,
   prepareFullAlgorithmHistory, resetFullAlgorithmSessions,
   captureAlgorithmZeroBaselines,
 }

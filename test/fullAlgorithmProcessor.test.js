@@ -69,7 +69,10 @@ function assertOriginalMetrics(actual, expected, sensor, rotation = 3) {
   assert.deepEqual(actual.rawAdcArr, rawDisplay)
   assert.deepEqual(actual.calibrationAdcArr, expected.displayAdcMatrix.flat())
   assert.equal(actual.rawDisplayAvailable, true)
-  for (const field of ['pressureArr', 'forceArr', 'pointAreaArr']) {
+  assert.deepEqual(actual.pressureArr, rotate(expected.pointPressureKPa, rotation + (sensor.key === 'endi-sit' ? 2 : 0)).flat())
+  assert.equal(actual.pressureDisplayAvailable, true)
+  assert.equal(actual.pressureUnit, 'kPa')
+  for (const field of ['forceArr', 'pointAreaArr']) {
     assert.equal(actual[field].length, rawDisplay.length)
     assert.ok(actual[field].every(value => value === null), `${field} must not drive raw ADC visualization`)
   }
@@ -88,7 +91,7 @@ function assertOriginalMetrics(actual, expected, sensor, rotation = 3) {
 }
 
 for (const sensor of SENSORS) {
-  test(`${sensor.key}: original force/area and diagnostics persist while visualization contains only raw ADC`, () => {
+  test(`${sensor.key}: original force/area and exact per-cell pressure persist alongside raw ADC`, () => {
     const source = frames(sensor)
     const expected = original.calculateSensorSequence(source, sensor.type)
     const streamId = uniqueStream()

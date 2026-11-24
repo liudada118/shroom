@@ -42,7 +42,9 @@ for (const sensor of sensors) {
     assert.deepEqual(result.algorithmMetrics.pressureMetrics, expected.pressureMetrics)
     assert.deepEqual(result.algorithmPhysicalFrame, frame.physical)
     assert.equal(result.rawDisplayAvailable, true)
-    assert.ok(result.pressureArr.every((value) => value === null))
+    assert.equal(result.pressureDisplayAvailable, true)
+    assert.equal(Math.max(...result.pressureArr), expected.maxPressureKPa)
+    assert.equal(result.pressureArr.filter(value => value > 0).length, expected.pointPressureStats.validCount)
     assert.ok(result.forceArr.every((value) => value === null))
   })
 

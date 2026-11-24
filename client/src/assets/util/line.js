@@ -25,7 +25,7 @@ function normalizeDynamicColorMax(value) {
   const numeric = Number(value);
   const safeValue = Number.isFinite(numeric) ? numeric : MIN_RANGE_MAX;
   const clamped = Math.max(safeValue, MIN_RANGE_MAX);
-  return Number((Math.round(clamped / COLOR_RANGE_STEP) * COLOR_RANGE_STEP).toFixed(2));
+  return Number((Math.round(clamped / COLOR_RANGE_STEP) * COLOR_RANGE_STEP).toFixed(3));
 }
 
 function updateScopedFrameMax(frameMax, scope = DEFAULT_DYNAMIC_COLOR_SCOPE) {
@@ -210,7 +210,7 @@ export function getPressureColorLegendTicks() {
   const tickCount = 6;
   return Array.from({ length: tickCount + 1 }, (_, index) => {
     const ratio = index / tickCount;
-    const value = Number((RANGE_MIN + ratio * (rangeMax - RANGE_MIN)).toFixed(2));
+    const value = Number((RANGE_MIN + ratio * (rangeMax - RANGE_MIN)).toFixed(3));
     return {
       adc: value,
       t: ratio,

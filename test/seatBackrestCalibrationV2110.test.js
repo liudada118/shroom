@@ -57,13 +57,19 @@ function sameValues(actual, expected, message) {
   actual.forEach((value, index) => near(value, expected[index], `${message}[${index}]`))
 }
 
+function displayedSeatPressure(output) {
+  let matrix = output.pointPressureKPa
+  for (let turn = 0; turn < 5; turn++) matrix = matrix[0].map((_, col) => matrix.map(row => row[col]).reverse())
+  return matrix.flat()
+}
+
 test('the historical V2.11.0 snapshot stays unchanged while the external calibration is active', () => {
   assert.equal(formula.VERSION, '2.11.0')
   assert.equal(formula.runSelfCheck().passed, true)
   const config = pressureConfig.loadPressureConfig()
   assert.equal(config.pressureFormulaFile, `${ACTIVE_PROFILE}.js`)
   assert.equal(config.pressureFormulaProfile, ACTIVE_PROFILE)
-  assert.match(FULL_PROCESSING_VERSION, /legacy-display-orientation/)
+  assert.match(FULL_PROCESSING_VERSION, /calibrated-pressure-display/)
   assert.equal(FULL_ADC_PREPROCESSING, 'native-force-area-raw-adc-display')
   assert.equal(FULL_DISTRIBUTION, 'force-over-area')
 })
@@ -163,7 +169,7 @@ test('canonical frames retain native ADC and rebuild stale results without doubl
   const expected = activeFormula.calculateSensorFrame({ physical, timestampMs: 0 }, 'endi-23x23')
   sameValues(canonical.calibrationAdcArr, expected.displayAdcMatrix.flat(), 'stored calibration ADC')
   assert.deepEqual(canonical.algorithmMetrics.pressureMetrics, expected.pressureMetrics)
-  assert.ok(canonical.pressureArr.every(value => value === null))
+  assert.deepEqual(canonical.pressureArr, displayedSeatPressure(expected))
   assert.deepEqual(canonical.algorithmPhysicalFrame, physical)
   assert.deepEqual(canonical.algorithmMetrics.forceMetrics, expected.forceMetrics)
   assert.deepEqual(canonical.algorithmMetrics.areaMetrics, expected.areaMetrics)
@@ -239,7 +245,7 @@ test('fresh processing honors a new zeroed native matrix even when old full metr
   assert.deepEqual(next.arr, zeroed)
   assert.deepEqual(next.algorithmPhysicalFrame, zeroedPhysical)
   assert.deepEqual(next.calibrationAdcArr, zeroed)
-  assert.ok(next.pressureArr.every(value => value === null))
+  assert.ok(next.pressureArr.every(value => value === 0))
   assert.equal(next.algorithmMetrics.summary.forceN, 0)
   assert.equal(next.algorithmMetrics.summary.areaCm2, 0)
   assert.equal(next.algorithmMetrics.summary.averagePressureKPa, null)

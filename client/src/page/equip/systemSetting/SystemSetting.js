@@ -14,8 +14,11 @@ import { localAddress } from '../../../util/constant';
 import { useTranslation } from 'react-i18next';
 import { buildFallbackParams } from '../../../util/request';
 import { getPressureFormulaProfileFromFile, loadPressureRuntimeConfig } from '../../../util/pressureConfig';
+import { PRESSURE_VISUALIZATION_UNIT } from '../../../util/pressureVisualization';
 import {
-    VISUAL_COLOR_SETTING_DEFAULT,
+    DEFAULT_FILTER_SETTING_MAX,
+    normalizeVisualSettingDefaults,
+    VISUAL_PRESSURE_DEFAULTS,
     VISUAL_COLOR_SETTING_MAX,
     VISUAL_COLOR_SETTING_MIN,
     VISUAL_COLOR_SETTING_STEP,
@@ -59,36 +62,23 @@ const paramConfig = [
     {
         titleKey: 'paramColor',
         key: 'color',
-        unit: 'kPa',
+        unit: PRESSURE_VISUALIZATION_UNIT,
         descKey: 'paramColorDesc',
         min: VISUAL_COLOR_SETTING_MIN,
         max: VISUAL_COLOR_SETTING_MAX,
         step: VISUAL_COLOR_SETTING_STEP,
-        precision: 2,
+        precision: 3,
     },
-    { titleKey: 'paramFilter', key: 'filter', unit: '', descKey: 'paramFilterDesc' },
+    { titleKey: 'paramFilter', key: 'filter', unit: PRESSURE_VISUALIZATION_UNIT, descKey: 'paramFilterDesc', step: 0.001, precision: 3 },
     { titleKey: 'paramHeight', key: 'height', unit: '', descKey: 'paramHeightDesc' },
-    { titleKey: 'paramCoherent', key: 'coherent', unit: '', descKey: 'paramCoherentDesc' }
 ];
 
 /* ────── 前端硬编码的默认值（后端不可用时的兜底） ────── */
 const fallbackConfig = {
-    optimalObj: {
-        bed:     { gauss: 2, color: VISUAL_COLOR_SETTING_DEFAULT, filter: 30, height: 80, coherent: 1, autoColor: 1 },
-        car:     { gauss: 2, color: VISUAL_COLOR_SETTING_DEFAULT, filter: 30, height: 80, coherent: 1, autoColor: 1 },
-        endi:    { gauss: 2, color: VISUAL_COLOR_SETTING_DEFAULT, filter: 30, height: 80, coherent: 1, autoColor: 1 },
-        carY:    { gauss: 2, color: VISUAL_COLOR_SETTING_DEFAULT, filter: 30, height: 80, coherent: 1, autoColor: 1 },
-        bigHand: { gauss: 2, color: VISUAL_COLOR_SETTING_DEFAULT, filter: 30, height: 80, coherent: 1, autoColor: 1 },
-        hand:    { gauss: 2, color: VISUAL_COLOR_SETTING_DEFAULT, filter: 30, height: 80, coherent: 1, autoColor: 1 }
-    },
-    maxObj: {
-        bed:     { gauss: 4, color: VISUAL_COLOR_SETTING_MAX, filter: 200, height: 2000, coherent: 10, autoColor: 1 },
-        car:     { gauss: 4, color: VISUAL_COLOR_SETTING_MAX, filter: 200, height: 2000, coherent: 10, autoColor: 1 },
-        endi:    { gauss: 4, color: VISUAL_COLOR_SETTING_MAX, filter: 200, height: 2000, coherent: 10, autoColor: 1 },
-        carY:    { gauss: 4, color: VISUAL_COLOR_SETTING_MAX, filter: 200, height: 2000, coherent: 10, autoColor: 1 },
-        bigHand: { gauss: 4, color: VISUAL_COLOR_SETTING_MAX, filter: 200, height: 2000, coherent: 10, autoColor: 1 },
-        hand:    { gauss: 4, color: VISUAL_COLOR_SETTING_MAX, filter: 200, height: 2000, coherent: 10, autoColor: 1 },
-    }
+    optimalObj: Object.fromEntries(plainOptions.map(key => [key, { ...VISUAL_PRESSURE_DEFAULTS }])),
+    maxObj: Object.fromEntries(plainOptions.map(key => [key, {
+        gauss: 4, color: VISUAL_COLOR_SETTING_MAX, filter: DEFAULT_FILTER_SETTING_MAX, height: 2000, autoColor: 1,
+    }])),
 };
 
 const fallbackPressureConfig = {
@@ -133,11 +123,6 @@ export default function SystemSetting() {
                     // 读取 optimalObj 和 maxObj
                     const newInputValue = { optimalObj: {}, maxObj: {} };
                     for (const sysKey of plainOptions) {
-                        // optimalObj: 后端数据优先，缺失则用 fallback
-                        newInputValue.optimalObj[sysKey] = {
-                            ...fallbackConfig.optimalObj[sysKey],
-                            ...(result.optimalObj && result.optimalObj[sysKey] ? result.optimalObj[sysKey] : {})
-                        };
                         // maxObj: 后端数据优先，缺失则用 fallback
                         newInputValue.maxObj[sysKey] = {
                             ...fallbackConfig.maxObj[sysKey],
@@ -150,6 +135,9 @@ export default function SystemSetting() {
                         newInputValue.maxObj[sysKey].filter = Math.max(
                             Number(newInputValue.maxObj[sysKey].filter) || 0,
                             fallbackConfig.maxObj[sysKey].filter
+                        );
+                        newInputValue.optimalObj[sysKey] = normalizeVisualSettingDefaults(
+                            result.optimalObj?.[sysKey], newInputValue.maxObj[sysKey],
                         );
                     }
                     setInputValue(newInputValue);

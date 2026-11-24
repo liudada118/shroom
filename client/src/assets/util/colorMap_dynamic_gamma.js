@@ -5,7 +5,7 @@
  *
  * 核心逻辑：
  *   1. RANGE_MAX 跟随当前帧已经换算后的实际渲染最大值（指数平滑，防闪烁）
- *   2. RANGE_MAX 最低为 0.01，适配 kPa/N 小数值
+ *   2. RANGE_MAX 最低为 0.001，适配 N/cm² 三位小数
  *   3. 归一化后做 Gamma 校正（gamma=2），让高压区颜色层次更丰富
  *   4. Jet 色谱（蓝→青→黄→红）
  *
@@ -18,10 +18,10 @@
 export const RANGE_MIN = 0;
 
 /** 动态上限的最低有效值，与颜色调节最小值一致 */
-export const MIN_RANGE_MAX = 0.01;
+export const MIN_RANGE_MAX = 0.001;
 
 /** 动态颜色上限精度 */
-export const COLOR_RANGE_STEP = 0.01;
+export const COLOR_RANGE_STEP = 0.001;
 
 /** 指数平滑系数（0~1，越小越平滑、越不闪） */
 export const SMOOTH_ALPHA = 0.08;
@@ -54,14 +54,14 @@ function normalizeRangeMax(value) {
   const numeric = Number(value);
   const safeValue = Number.isFinite(numeric) ? numeric : MIN_RANGE_MAX;
   const clamped = Math.max(safeValue, MIN_RANGE_MAX);
-  return Number((Math.round(clamped / COLOR_RANGE_STEP) * COLOR_RANGE_STEP).toFixed(2));
+  return Number((Math.round(clamped / COLOR_RANGE_STEP) * COLOR_RANGE_STEP).toFixed(3));
 }
 
 // ── 核心函数 ──────────────────────────────────────────────────────────────
 
 /**
  * 每帧调用一次：更新动态 RANGE_MAX
- * @param {number} frameMax - 当前帧实际渲染值的最大值（kPa 或 N）
+ * @param {number} frameMax - 当前帧实际渲染值的最大值（N/cm²）
  * @returns {number} 当前使用的 RANGE_MAX
  */
 export function updateFrameMax(frameMax) {
@@ -84,7 +84,7 @@ export function getCurrentRangeMax() {
  * 将当前渲染值映射为 [R, G, B] 颜色（动态归一化 + Gamma 校正）
  * 注意：必须先调用 updateFrameMax() 更新当前帧的 RANGE_MAX
  *
- * @param {number} adcValue - 保留旧 API 名称，实际应传入已经换算后的 kPa/N 值
+ * @param {number} adcValue - 保留旧 API 名称，实际应传入已经换算后的 N/cm² 值
  * @returns {[number, number, number]} RGB 数组
  */
 export function adcToColor(adcValue) {
@@ -143,7 +143,7 @@ export function getLegendTicks() {
   const ticks = [];
   for (let i = 0; i <= tickCount; i++) {
     const t_linear = i / tickCount;
-    const adc = Number((RANGE_MIN + t_linear * (rangeMax - RANGE_MIN)).toFixed(2));
+    const adc = Number((RANGE_MIN + t_linear * (rangeMax - RANGE_MIN)).toFixed(3));
     // gamma 校正后的 t
     const t_gamma = Math.pow(t_linear, GAMMA);
     const color = adcToColor(adc);

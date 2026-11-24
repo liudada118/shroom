@@ -1,3 +1,5 @@
+import { PRESSURE_VISUALIZATION_UNIT } from './pressureVisualization.js'
+
 // Separable Gaussian convolution keeps calibrated decimals; the legacy blur rounds to ADC integers.
 export function blurThreeMatrix(values, width, height, sigma) {
   if (sigma <= 0) return [...values]
@@ -26,15 +28,15 @@ export function blurThreeMatrix(values, width, height, sigma) {
 }
 
 export function getThreeDisplaySettings(store) {
+  const settings = store.settingValue || {}
   return {
-    ...store.settingValue,
-    colorLimit: Math.max(1, Math.min(255, Number(store.threeAdcColor) || 255)),
-    height: (Number(store.settingValue.height) || 1) * 0.02,
-    filter: 0,
-    gauss: 0,
-    coherent: 1,
-    autoColor: 0,
-    mode: 'adc',
+    colorLimit: Math.max(0.001, Math.min(60, Number(settings.color) || 1)),
+    height: (Number(settings.height) || 1) * 0.02,
+    filter: Math.max(0, Math.min(60, Number(settings.filter) || 0)),
+    gauss: Math.max(0, Math.min(4, Number(settings.gauss) || 0)),
+    autoColor: Number(settings.autoColor) > 0 ? 1 : 0,
+    mode: 'pressure',
+    unit: PRESSURE_VISUALIZATION_UNIT,
   }
 }
 
@@ -45,21 +47,35 @@ export function prepareRawAdcDisplayMatrix(values, width, height) {
 
 export function createThreeDisplayProcessor() {
   let previousFrame
-  let previousContext
+  let previousFilter
+  let previousGauss
 
   return (frame, store) => {
-    const context = JSON.stringify([store.systemType, frame?.orientation])
-    if (frame === previousFrame && context === previousContext) return null
+    const { filter, gauss } = getThreeDisplaySettings(store)
+    if (frame === previousFrame && filter === previousFilter && gauss === previousGauss) return null
     const matrices = {}
+    const adc = {}
     for (const [key, values] of Object.entries(frame?.adc || {})) {
       const { width, height } = frame.dimensions?.[key] || {}
-      if (!width || !height || values.length !== width * height) continue
-      matrices[key] = prepareRawAdcDisplayMatrix(values, width, height)
+      const source = prepareRawAdcDisplayMatrix(values, width, height)
+      if (source) adc[key] = source
+    }
+    for (const [key, values] of Object.entries(frame?.pressure || {})) {
+      const { width, height } = frame.dimensions?.[key] || {}
+      if (!width || !height || !Array.isArray(values) || values.length !== width * height) continue
+      const raw = prepareRawAdcDisplayMatrix(values, width, height)
+      const gated = raw.map(value => value === null ? null : value >= filter ? Math.max(0, value) : 0)
+      matrices[key] = blurThreeMatrix(gated.map(value => value ?? 0), width, height, gauss)
+        .map((value, index) => gated[index] === null ? null : value)
     }
     previousFrame = frame
-    previousContext = context
-    // Legacy renderer aliases carry the same raw ADC. A statistics unit change
-    // cannot change the visual matrix or introduce a pressure/force substitute.
-    return { adc: matrices, pressure: matrices, force: matrices, mode: 'adc' }
+    previousFilter = filter
+    previousGauss = gauss
+    // Only the calibrated pressure's 3D copy is filtered/smoothed. The 2D
+    // pressure grid, physical summaries and original ADC remain untouched.
+    return {
+      adc, pressure: matrices, sourcePressure: frame?.pressure || {}, force: {}, mode: 'pressure', unit: PRESSURE_VISUALIZATION_UNIT,
+      dimensions: frame?.dimensions, orientation: frame?.orientation, endiBackOutline: frame?.endiBackOutline,
+    }
   }
 }

@@ -196,7 +196,7 @@ test('automatic color range follows the unchanged raw ADC regardless of the phys
   assert.equal(beginDynamicColorFrame([], 255, scope), 140)
   setDynamicGammaColorEnabled(false, scope)
 })
-test('legacy ADC color settings migrate into the pressure range', () => {
+test('legacy ADC color settings reset to the calibrated N/cm² default', () => {
   const values = new Map([
     ['visualSettingValueBySystemV1', JSON.stringify({ endi: { color: 110 } })],
     ['setValueData', JSON.stringify({ color: 110 })],
@@ -209,12 +209,12 @@ test('legacy ADC color settings migrate into the pressure range', () => {
   }
 
   const setting = loadVisualSettingValue('endi', { color: VISUAL_COLOR_SETTING_DEFAULT }, { color: 60 })
-  const expected = Number((master(110, 'seat') * computeScale(110)).toFixed(2))
-  assert.equal(setting.color, expected)
+  assert.equal(setting.color, VISUAL_COLOR_SETTING_DEFAULT)
+  assert.equal(setting.filter, 0)
   delete globalThis.localStorage
 })
 
-test('the previous 60 kPa default migrates to the 5 kPa manual default', () => {
+test('the previous kPa color default migrates to the calibrated N/cm² default', () => {
   const values = new Map([
     ['visualSettingValueBySystemV1', JSON.stringify({ endi: { color: 60 } })],
     ['setValueData', JSON.stringify({ color: 60 })],

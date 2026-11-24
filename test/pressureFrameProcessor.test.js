@@ -237,7 +237,7 @@ test('canonical pressure and force matrices preserve formula precision and are n
 
   assert.equal(processed.pressureArr.length, 46 * 46)
   assert.equal(processed.forceArr.length, 46 * 46)
-  assert.ok(processed.pressureArr.every(value => value === null))
+  assert.deepEqual(processed.pressureArr, rawDisplay({ ...expected, sourceMatrix: expected.pointPressureKPa }))
   assert.deepEqual(processed.algorithmMetrics.pressureMetrics, expected.pressureMetrics)
   assert.deepEqual(processed.calibrationAdcArr, expected.displayAdcMatrix.flat())
   assert.deepEqual(processed.algorithmPhysicalFrame, physical)

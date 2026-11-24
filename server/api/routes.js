@@ -16,24 +16,24 @@ const { connectPort, rescanPort, portWrite, stopPort, detectBaudRate, sendMacCom
 const { colAndSendData, sendData, clearPlayTimer, ensureRealtimeTimer, startPlayback, changePlaySpeed, getPlaybackSnapshot, saveDataDirection } = require('../services/DataService')
 const { loadPressureConfig, savePressureConfig, listPressureFormulaFiles } = require('../services/PressureConfig')
 const { normalizeFrameProcessingConfig, ensureProcessedMatrixItem, prepareFullAlgorithmHistory } = require('../../util/pressureFrameProcessor')
-const { captureAlgorithmZeroBaselines } = require('../../util/fullAlgorithmProcessor')
+const { captureAlgorithmZeroBaselines, getLegacyBackrestLayout, transposeBackrestSelection } = require('../../util/fullAlgorithmProcessor')
 const { getAllCached, setTypeToCache, removeFromCache, clearCache } = require('../../util/serialCache')
 const { validateDeviceList, validateDeviceAgainstCache, SUPPORTED_DEVICE_TYPES } = require('../../util/deviceConfigValidation')
 
 const router = express.Router()
 const historyIndexReady = new WeakSet()
 const VISUAL_COLOR_MAX = 60
-const VISUAL_COLOR_DEFAULT = 5
+const VISUAL_COLOR_DEFAULT = 1
 const VISUAL_SETTING_DEFAULTS = {
   gauss: 2,
   color: VISUAL_COLOR_DEFAULT,
-  filter: 30,
+  filter: 0,
   height: 80,
   autoColor: 1,
 }
 const VISUAL_SETTING_MAXIMUMS = {
   color: VISUAL_COLOR_MAX,
-  filter: 200,
+  filter: VISUAL_COLOR_MAX,
   height: 2000,
   autoColor: 1,
 }
@@ -1378,7 +1378,11 @@ router.post('/getDbHistorySelect', asyncHandler(async (req, res) => {
       const item = ensureProcessedMatrixItem(key, dataObj[key] || {}, state.frameProcessingConfig)
       const pressureValues = Array.isArray(item.pressureArr) ? item.pressureArr : []
       const forceValues = Array.isArray(item.forceArr) ? item.forceArr : []
-      const sel = getFirstSelectionRegion(getSelectionForMatrixKey(selectJson, key))
+      const selection = getFirstSelectionRegion(getSelectionForMatrixKey(selectJson, key))
+      const legacyLayout = getLegacyBackrestLayout(key, item)
+      const sel = legacyLayout && selection?.width === legacyLayout.height && selection?.height === legacyLayout.width
+        ? transposeBackrestSelection(selection, { width: legacyLayout.height, height: legacyLayout.width, reverseAxes: legacyLayout.reverseAxes })
+        : selection
 
       let pressureTotal = 0
       let forceTotal = 0

@@ -393,3 +393,14 @@
     break-inside: avoid;
   }
 }
+
+.report-chart-empty {
+  display: grid;
+  place-items: center;
+  min-height: 150px;
+  padding: 12px;
+  color: #64748b;
+  border: 1px solid #d7e4f7;
+  background: #f8fbff;
+  text-align: center;
+}

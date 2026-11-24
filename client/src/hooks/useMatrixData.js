@@ -16,6 +16,12 @@ import {
   summarizePressureDisplayMatrix,
 } from '../util/pressureDisplayMatrix'
 import { getFullAlgorithmSummary } from '../util/fullAlgorithmMetrics'
+import { prepareCalibratedPressureMatrix } from '../util/pressureVisualization'
+import { getEndiBackVisibleOutline } from '../util/endiBackVisibleMask'
+import {
+  DEFAULT_SEAT_ROTATION, changeSeatDisplaySetting, getSeatDisplaySetting, getSeatDisplayTransform,
+  normalizeBackrestDisplayFrame, orientSeatDisplayFrame,
+} from '../util/seatDisplayDirection'
 
 /**
  * 矩阵数据处理 Hook
@@ -24,7 +30,7 @@ import { getFullAlgorithmSummary } from '../util/fullAlgorithmMetrics'
  * 支持多框选（最多4个），每个框独立计算统计数据
  */
 
-const DEFAULT_SIT_ROTATE_DEGREE = 270
+const DEFAULT_SIT_ROTATE_DEGREE = DEFAULT_SEAT_ROTATION
 const DEFAULT_DATA_DIRECTION = {
   left: true,
   up: true,
@@ -40,6 +46,7 @@ const DEFAULT_DATA_DIRECTION = {
 }
 const DATA_DIRECTION_STORAGE_KEY = 'matrixDataDirection'
 const DATA_QUALITY_MESSAGE_INTERVAL = 3000
+const ENDI_SURFACES = ['endi-sit', 'endi-back']
 
 function roundMetricValue(value, digits = 1) {
   if (value === null) return null
@@ -93,7 +100,7 @@ function isBackDirectionKey(key) {
 
 function shouldMigrateLegacySeatDirection(key, direction) {
   const normalized = normalizeDataDirection(direction)
-  return isSeatDirectionKey(key)
+  return key !== 'endi-sit' && isSeatDirectionKey(key)
     && normalized.left === true
     && (normalized.up === true || normalized.up === false)
     && (normalized.rotateDegree === 90 || normalized.rotateDegree === 270)
@@ -101,7 +108,7 @@ function shouldMigrateLegacySeatDirection(key, direction) {
 
 function shouldMigrateLegacyBackDirection(key, direction) {
   const normalized = normalizeDataDirection(direction)
-  return isBackDirectionKey(key)
+  return key !== 'endi-back' && isBackDirectionKey(key)
     && normalized.left === true
     && normalized.up === true
     && normalized.rotateDegree === 0
@@ -151,6 +158,9 @@ export function useMatrixData() {
   const renderedMetricDataRef = useRef({
     [PRESSURE_METRIC_MODE]: {},
     [FORCE_METRIC_MODE]: {},
+    adc: {},
+    dimensions: {},
+    orientation: {},
     validMask: {},
   })
   const chartRef = useRef({})
@@ -159,6 +169,8 @@ export function useMatrixData() {
   const activeFrameDirectionRef = useRef({})
   const lastSensorFrameRef = useRef(null)
   const lastSensorFrameSourceRef = useRef('realtime')
+  const replayEndiDirectionRef = useRef(null)
+  const endiBackOutlineRef = useRef(null)
   const frameMatrixConfigRef = useRef({})
 
   /**
@@ -572,7 +584,10 @@ export function useMatrixData() {
   }
 
   function getExecutedDirectionForFrame(fullKey, frameItem) {
-    if (getFullAlgorithmSummary(frameItem?.algorithmMetrics)) return { left: true, up: true, rotateDegree: 0 }
+    if (getFullAlgorithmSummary(frameItem?.algorithmMetrics)) {
+      if (ENDI_SURFACES.includes(fullKey)) return getSeatDisplaySetting(frameItem.seatDisplayDirection, fullKey)
+      return { left: true, up: true, rotateDegree: 0 }
+    }
     const currentDirection = getCurrentDirectionForKey(fullKey)
     const frameDirection = normalizeDataDirection(frameItem?.dataDirection || DEFAULT_DATA_DIRECTION)
     return isDefaultDataDirection(frameDirection) ? currentDirection : frameDirection
@@ -650,6 +665,13 @@ export function useMatrixData() {
       next.algorithmMetrics[shortKey] = item.algorithmMetrics || null
       next.forceDistributionAvailable[shortKey] = item.forceDistributionAvailable !== false
       if (Array.isArray(item.pointAreaArr)) next.pointArea[shortKey] = readMetric('pointAreaArr')
+      let pressureValues = item.pressureDisplayAvailable === false ? null : item.pressureArr
+      const frameDirection = normalizeDataDirection(item.dataDirection || DEFAULT_DATA_DIRECTION)
+      if (Array.isArray(pressureValues) && pressureValues.length === count
+        && !item.algorithmMetrics && isDefaultDataDirection(frameDirection)) {
+        pressureValues = applyDirectionToArray(pressureValues, width, height, getExecutedDirectionForFrame(fullKey, item))
+      }
+      next[PRESSURE_METRIC_MODE][shortKey] = prepareCalibratedPressureMatrix(pressureValues, width, height)
       // No calibrated fallback: missing historical raw ADC must not masquerade as original data.
       if (Array.isArray(item.rawAdcArr)) {
         next.adc[shortKey] = item.rawDisplayAvailable === false
@@ -658,6 +680,17 @@ export function useMatrixData() {
       }
       next.dimensions[shortKey] = { width, height }
       next.orientation[shortKey] = [getExecutedDirectionForFrame(fullKey, item), item.zeroState]
+      if (fullKey === 'endi-back' && getFullAlgorithmSummary(item.algorithmMetrics)
+        && (item.backrestDisplayLayout || item.seatDisplayDirection || (width === 64 && height === 50))) {
+        const outlineKey = JSON.stringify([width, height, item.seatDisplayDirection, item.backrestDisplayLayout])
+        if (endiBackOutlineRef.current?.key !== outlineKey) {
+          endiBackOutlineRef.current = {
+            key: outlineKey,
+            values: getEndiBackVisibleOutline(width, height, item.seatDisplayDirection, item.backrestDisplayLayout),
+          }
+        }
+        next.endiBackOutline = endiBackOutlineRef.current.values
+      }
       const validMaskField = Array.isArray(item.calibrationValidMask)
         ? 'calibrationValidMask'
         : Array.isArray(item.calibrationAdcArr)
@@ -667,14 +700,15 @@ export function useMatrixData() {
     }
 
     renderedMetricDataRef.current = next
-    const previousDimensions = useEquipStore.getState().metricDimensions
+    const { metricDimensions, metricAlgorithmVersions, endiBackOutline } = useEquipStore.getState()
     const versions = Object.fromEntries(Object.entries(next.algorithmMetrics).map(([key, metric]) => [key, metric?.version || null]))
-    if (JSON.stringify(previousDimensions) !== JSON.stringify(next.dimensions)
-      || JSON.stringify(useEquipStore.getState().metricAlgorithmVersions) !== JSON.stringify(versions)) {
-      useEquipStore.setState({ metricDimensions: next.dimensions, metricAlgorithmVersions: versions })
+    if (JSON.stringify(metricDimensions) !== JSON.stringify(next.dimensions)
+      || JSON.stringify(metricAlgorithmVersions) !== JSON.stringify(versions) || endiBackOutline !== next.endiBackOutline) {
+      useEquipStore.setState({ metricDimensions: next.dimensions, metricAlgorithmVersions: versions, endiBackOutline: next.endiBackOutline })
     }
     useEquipStore.getState().setMetricStatus({
       adc: next.adc,
+      [PRESSURE_METRIC_MODE]: next[PRESSURE_METRIC_MODE],
     })
     return next
   }
@@ -683,15 +717,34 @@ export function useMatrixData() {
    * 处理传感器数据帧（实时或回放）
    */
   function processSensorFrame(sitData, data, options = {}) {
-    const isRealtimeFrame = options.source !== 'playback'
+    const isPlayback = options.source === 'playback'
+    const isRealtimeFrame = !isPlayback && !options.replaceLast
     if (!Object.keys(sitData).length) {
       useEquipStore.getState().setStatus(new Array(4096).fill(0))
       useEquipStore.getState().setDisplayStatus(new Array(4096).fill(0))
-      useEquipStore.getState().setMetricStatus({ [PRESSURE_METRIC_MODE]: {}, [FORCE_METRIC_MODE]: {} })
+      useEquipStore.setState({
+        metricStatus: { [PRESSURE_METRIC_MODE]: {}, [FORCE_METRIC_MODE]: {} },
+        endiBackOutline: undefined,
+      })
       return
+    }
+    const back = sitData['endi-back']
+    if (getFullAlgorithmSummary(back?.algorithmMetrics)) {
+      const portrait = normalizeBackrestDisplayFrame(back)
+      if (portrait !== back) sitData = { ...sitData, 'endi-back': portrait }
     }
     lastSensorFrameRef.current = sitData
     lastSensorFrameSourceRef.current = options.source || 'realtime'
+
+    const replayDirection = replayEndiDirectionRef.current
+    const playbackRecordDate = useEquipStore.getState().playbackRecordDate
+    if (!isPlayback || replayDirection?.recordDate !== playbackRecordDate) replayEndiDirectionRef.current = null
+    for (const key of ENDI_SURFACES) {
+      const item = sitData[key]
+      if (!getFullAlgorithmSummary(item?.algorithmMetrics)) continue
+      const viewSetting = isPlayback ? replayEndiDirectionRef.current?.byKey[key] : getCurrentDirectionForKey(key)
+      if (viewSetting) sitData = { ...sitData, [key]: orientSeatDisplayFrame(item, getSeatDisplayTransform(viewSetting, key)) }
+    }
 
     const select = getSelectArr()
     const displayType = getDisplayType()
@@ -731,7 +784,7 @@ export function useMatrixData() {
       if (!resArr[key]) continue
 
       const selectResult = computeSelectArr(resArr[key], key, fullKey, select, displayType, sitData[fullKey])
-      computeStats(data, resArr[key], selectResult, key, fullKey, {}, {
+      computeStats(data, resArr[key], selectResult, key, fullKey, { replaceLast: options.replaceLast }, {
         [PRESSURE_METRIC_MODE]: renderedMetricData[PRESSURE_METRIC_MODE][key],
         [FORCE_METRIC_MODE]: renderedMetricData[FORCE_METRIC_MODE][key],
         validMask: renderedMetricData.validMask[key],
@@ -841,6 +894,23 @@ export function useMatrixData() {
   function changeDataDirection(dir, targetPart) {
     const state = normalizeDataDirectionState(dataDirection.current)
     const targetKeys = getDirectionTargetKeys(targetPart)
+    const [key] = targetKeys
+    if (targetKeys.length === 1 && ENDI_SURFACES.includes(key)) {
+      if (lastSensorFrameSourceRef.current === 'playback') {
+        const recordDate = useEquipStore.getState().playbackRecordDate
+        const previous = replayEndiDirectionRef.current
+        const byKey = previous?.recordDate === recordDate ? previous.byKey : {}
+        const recordedSetting = getSeatDisplaySetting(lastSensorFrameRef.current?.[key]?.seatDisplayDirection, key)
+        const setting = changeSeatDisplaySetting(byKey[key] || recordedSetting, dir, key)
+        replayEndiDirectionRef.current = { recordDate, byKey: { ...byKey, [key]: setting } }
+        refreshDisplayWithCurrentSettings()
+        return null
+      }
+      const next = changeSeatDisplaySetting(state.byKey[key], dir, key)
+      const updated = setDataDirection({ ...state, byKey: { ...state.byKey, [key]: next } })
+      refreshDisplayWithCurrentSettings()
+      return updated
+    }
     const getDirectionBaseForKey = (key) => normalizeDataDirection(
       activeFrameDirectionRef.current[key] || state.byKey?.[key] || state
     )
@@ -914,58 +984,41 @@ export function useMatrixData() {
     if (!lastSensorFrameRef.current || !Object.keys(lastSensorFrameRef.current).length) return false
     processSensorFrame(lastSensorFrameRef.current, data, {
       source: options.source || lastSensorFrameSourceRef.current || 'realtime',
+      replaceLast: options.replaceLast,
     })
     return true
   }
 
   function refreshDisplayWithCurrentSettings(data = chartRef.current) {
     const sitData = lastSensorFrameRef.current
-    const currentDisplayArr = disPlayDataRef.current
-    if (!sitData || !Object.keys(sitData).length || !currentDisplayArr || !Object.keys(currentDisplayArr).length) return false
-    const keyArr = Object.keys(sitData)
-    const sysType = getSysType()
-    if (!keyArr.some(a => a.includes(sysType))) return false
-    const statsArr = buildFilteredMatrixFromRaw(currentDisplayArr, keyArr)
-    const resArr = applyDisplayDirection(statsArr, keyArr, sitData)
-    const renderedMetricData = buildRenderedMetricData(resArr, keyArr, sitData)
-    if (data && typeof data === 'object') {
-      const select = getSelectArr()
-      const displayType = getDisplayType()
-      for (let i = 0; i < keyArr.length; i++) {
-        const fullKey = keyArr[i]
-        const key = fullKey.includes('-') ? fullKey.split('-')[1] : fullKey
-        if (!resArr[key]) continue
-
-        const selectResult = computeSelectArr(resArr[key], key, fullKey, select, displayType, sitData[fullKey])
-        computeStats(data, resArr[key], selectResult, key, fullKey, { replaceLast: true }, {
-          [PRESSURE_METRIC_MODE]: renderedMetricData[PRESSURE_METRIC_MODE][key],
-          [FORCE_METRIC_MODE]: renderedMetricData[FORCE_METRIC_MODE][key],
-          validMask: renderedMetricData.validMask[key],
-          adc: renderedMetricData.adc[key],
-        })
-      }
-      chartRef.current = data
-    }
-    disPlayDataRef.current = resArr
-    useEquipStore.getState().setDisplayStatus(resArr)
-    return true
+    if (!sitData || !Object.keys(sitData).some(key => key.includes(getSysType()))) return false
+    return reprocessLastSensorFrame(data, { replaceLast: true })
   }
 
   function clearMatrixData() {
     lastSensorFrameRef.current = null
     lastSensorFrameSourceRef.current = 'realtime'
+    replayEndiDirectionRef.current = null
     activeFrameDirectionRef.current = {}
+    frameMatrixConfigRef.current = {}
     sitDataRef.current = {}
     disPlayDataRef.current = {}
     renderedMetricDataRef.current = {
       [PRESSURE_METRIC_MODE]: {},
       [FORCE_METRIC_MODE]: {},
+      adc: {},
+      dimensions: {},
+      orientation: {},
       validMask: {},
     }
     chartRef.current = {}
     useEquipStore.getState().setStatus({})
     useEquipStore.getState().setDisplayStatus({})
-    useEquipStore.getState().setMetricStatus({ [PRESSURE_METRIC_MODE]: {}, [FORCE_METRIC_MODE]: {} })
+    useEquipStore.setState({
+      metricStatus: { adc: {}, [PRESSURE_METRIC_MODE]: {}, [FORCE_METRIC_MODE]: {} },
+      metricDimensions: {},
+      endiBackOutline: undefined,
+    })
     useEquipStore.getState().setEquipCop({})
   }
 

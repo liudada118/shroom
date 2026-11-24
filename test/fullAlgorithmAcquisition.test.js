@@ -31,10 +31,16 @@ function assertAlgorithmOutput(actual, expected, rawExpected = expected) {
   assert.deepEqual(actual.algorithmMetrics.forceMetrics, expected.forceMetrics)
   assert.deepEqual(actual.algorithmMetrics.areaMetrics, expected.areaMetrics)
   assert.deepEqual(actual.algorithmMetrics.pressureMetrics, expected.pressureMetrics)
-  for (const field of ['pressureArr', 'forceArr', 'pointAreaArr']) assert.ok(actual[field].every(value => value === null))
+  for (const field of ['forceArr', 'pointAreaArr']) assert.ok(actual[field].every(value => value === null))
+  let pressure = expected.pointPressureKPa
+  for (let i = 0; i < 3; i++) pressure = pressure[0].map((_, column) => pressure.map(row => row[column]).reverse())
+  assert.deepEqual(actual.pressureArr, expected.sensorType === 'endi-23x23' ? pressure.flat().reverse()
+    : expected.pointPressureKPa.flatMap(row => row.slice().reverse()))
+  assert.equal(actual.pressureDisplayAvailable, true)
   let raw = rawExpected.sourceMatrix
   for (let i = 0; i < 3; i++) raw = raw[0].map((_, column) => raw.map(row => row[column]).reverse())
-  const display = rawExpected.sensorType === 'endi-23x23' ? raw.flat().reverse() : raw.flat()
+  const display = rawExpected.sensorType === 'endi-23x23' ? raw.flat().reverse()
+    : rawExpected.sourceMatrix.flatMap(row => row.slice().reverse())
   assert.deepEqual(actual.arr, display)
   assert.deepEqual(actual.rawAdcArr, display)
   assert.equal(actual.rawDisplayAvailable, true)

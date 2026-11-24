@@ -14,9 +14,7 @@ import FootTrack from '../chart/Chart';
 import { graCenter } from '../../util/util';
 import { ChartPanel, DraggablePanel, MetricValue } from '../../ui';
 import { formatSelectionName } from '../../util/selectionName';
-import { Button, Tooltip } from 'antd';
-import { SwapOutlined } from '@ant-design/icons';
-import { getChartMetricDisplay } from '../../util/chartMetricDisplay';
+import { CHART_PRESSURE_UNIT, chartPressureFromKPa, getChartMetricDisplay } from '../../util/chartMetricDisplay';
 
 function ChartsAside(props) {
 
@@ -34,28 +32,21 @@ function ChartsAside(props) {
 
     const [data, setData] = useState({})
     const historyChart = useEquipStore(s => s.historyChart, shallow)
-    const pressureMetricMode = useEquipStore(s => s.pressureMetricMode)
-    const chartMetricMode = pressureMetricMode
+    const chartMetricMode = 'force'
     const historyChartRef = useRef(historyChart)
-    const pressureMetricModeRef = useRef(chartMetricMode)
 
-    const getMetricTrendField = () => getChartMetricDisplay(pressureMetricModeRef.current).trendField
-    const getMetricAreaTrendField = () => `${getChartMetricDisplay(pressureMetricModeRef.current).valuePrefix}AreaArr`
+    const getMetricTrendField = () => 'forceArr'
+    const getMetricAreaTrendField = () => 'forceAreaArr'
     const getHistoryMetricMap = (historyData) => {
-        if (pressureMetricModeRef.current === 'pressure') return historyData?.algorithmPressureArr || {}
-        const field = `${getChartMetricDisplay(pressureMetricModeRef.current).valuePrefix}Arr`
-        if (pressureMetricModeRef.current === 'adc') return historyData?.[field] || {}
-        return historyData?.[field] || historyData?.pressArr || {}
+        return historyData?.forceArr || historyData?.pressArr || {}
     }
     const getHistoryAreaMap = (historyData) => {
-        const field = getMetricAreaTrendField()
-        if (pressureMetricModeRef.current === 'adc') return historyData?.[field] || {}
-        return historyData?.[field] || historyData?.areaArr || {}
+        return historyData?.forceAreaArr || historyData?.areaArr || {}
     }
     const getNormalDistributionForMode = (normalDis) => (
-        normalDis?.byMode?.[pressureMetricModeRef.current] || (pressureMetricModeRef.current === 'adc' ? null : normalDis)
+        normalDis?.byMode?.force || normalDis
     )
-    const getCenterForMode = (entry) => pressureMetricModeRef.current === 'adc' ? entry?.adcCenter : entry?.center
+    const getCenterForMode = (entry) => entry?.center
     const roundMetricValue = (value, digits = 1) => {
         if (value == null || value === '' || typeof value === 'boolean') return null
         const numeric = Number(value)
@@ -82,13 +73,6 @@ function ChartsAside(props) {
             }
         }
     }, [historyChart])
-
-    useEffect(() => {
-        pressureMetricModeRef.current = chartMetricMode
-        renderCharts1()
-        renderCharts2()
-        setData((current) => ({ ...current, t: Date.now() }))
-    }, [chartMetricMode])
 
     const clearChartViews = () => {
         myChart1.current?.clear()
@@ -294,7 +278,7 @@ function ChartsAside(props) {
             myChart: myChart1.current,
             yMax: getChartYMax(value),
             xName: props.t('timeFrame'),
-            yName: getChartMetricDisplay(pressureMetricModeRef.current, props.t).axisLabel,
+            yName: getChartMetricDisplay(chartMetricMode, props.t).axisLabel,
         });
     }
 
@@ -308,7 +292,7 @@ function ChartsAside(props) {
             myChart: myChart2.current,
             yMax: getChartYMax(value),
             xName: props.t('timeFrame'),
-            yName: pressureMetricModeRef.current !== 'adc' && (historyChartRef.current?.areaUnit === 'cm2'
+            yName: chartMetricMode !== 'adc' && (historyChartRef.current?.areaUnit === 'cm2'
                 || Object.values(props.chartData.current || {}).some(item => item?.data?.areaUnit === 'cm2'))
                 ? (String(props.i18n?.language || '').startsWith('en') ? 'Area (cm²)' : '面积(cm²)')
                 : props.t('pointsAxis'),
@@ -488,7 +472,7 @@ function ChartsAside(props) {
         }
 
         const metricDisplay = getChartMetricDisplay(
-            pressureMetricModeRef.current,
+            chartMetricMode,
             props.t,
             props.i18n?.language,
         )
@@ -592,7 +576,7 @@ function ChartsAside(props) {
         const offUI = Scheduler.onUI(() => setData(() => {
             const system = getSysType()
             const chartData = props.chartData.current
-            const currentMetricPrefix = getChartMetricDisplay(pressureMetricModeRef.current).valuePrefix
+            const currentMetricPrefix = getChartMetricDisplay(chartMetricMode).valuePrefix
             const currentPointField = `${currentMetricPrefix}PointTotal`
 
             const select = getSelectArr()
@@ -620,12 +604,12 @@ function ChartsAside(props) {
                             ? chartData[key].data.effectiveAreaCm2
                             : dataObj[key].pointTotal * widthDistance * heightDistance / 100
                         dataObj[key].areaTotal = formatMetricValue(preciseAreaTotal, 2)
-                        dataObj[key].pressAver = formatMetricValue(chartData[key].data.pressAver, 2)
-                        dataObj[key].pressMax = formatMetricValue(chartData[key].data.pressMax, 2)
+                        dataObj[key].pressAver = formatMetricValue(chartPressureFromKPa(chartData[key].data.pressAver), 3)
+                        dataObj[key].pressMax = formatMetricValue(chartPressureFromKPa(chartData[key].data.pressMax), 3)
                         dataObj[key].pressTotal = formatMetricValue(chartData[key].data.pressTotal)
                         dataObj[key].total = formatMetricValue(chartData[key].data.pressTotal)
-                        dataObj[key].pressureAver = formatMetricValue(chartData[key].data.pressAver, 2)
-                        dataObj[key].pressureMax = formatMetricValue(chartData[key].data.pressMax, 2)
+                        dataObj[key].pressureAver = formatMetricValue(chartPressureFromKPa(chartData[key].data.pressAver), 3)
+                        dataObj[key].pressureMax = formatMetricValue(chartPressureFromKPa(chartData[key].data.pressMax), 3)
                         dataObj[key].pressureTotal = formatMetricValue(chartData[key].data.pressureTotal)
                         dataObj[key].forceAver = formatMetricValue(chartData[key].data.forceAver)
                         dataObj[key].forceMax = formatMetricValue(chartData[key].data.forceMax)
@@ -658,12 +642,12 @@ function ChartsAside(props) {
                                     name: formatSelectionName(box.name, idx + 1, props.t),
                                     pointTotal: boxPointTotal,
                                     areaTotal: bPreciseArea == null ? '-' : Math.round(bPreciseArea),
-                                    pressAver: formatMetricValue(box.data.pressAver),
-                                    pressMax: formatMetricValue(box.data.pressMax),
+                                    pressAver: formatMetricValue(chartPressureFromKPa(box.data.pressAver), 3),
+                                    pressMax: formatMetricValue(chartPressureFromKPa(box.data.pressMax), 3),
                                     pressTotal: formatMetricValue(box.data.pressTotal),
                                     total: formatMetricValue(box.data.pressTotal),
-                                    pressureAver: formatMetricValue(box.data.pressAver),
-                                    pressureMax: formatMetricValue(box.data.pressMax),
+                                    pressureAver: formatMetricValue(chartPressureFromKPa(box.data.pressAver), 3),
+                                    pressureMax: formatMetricValue(chartPressureFromKPa(box.data.pressMax), 3),
                                     pressureTotal: formatMetricValue(box.data.pressureTotal),
                                     forceAver: formatMetricValue(box.data.forceAver),
                                     forceMax: formatMetricValue(box.data.forceMax),
@@ -706,7 +690,7 @@ function ChartsAside(props) {
     const { t, i18n } = useTranslation()
 
     const system = getSysType()
-    const pressDataArr = ['total', 'pressure', 'maximumPressure']
+    const pressDataArr = ['pressure', 'maximumPressure', 'total']
     const areaDataArr = ['areaTotal', 'pointTotal']
     const centerDataArr = ['pressureCenter']
 
@@ -747,8 +731,8 @@ function ChartsAside(props) {
     const getMetricDescription = (item) => {
         const english = String(i18n.language || '').toLowerCase().startsWith('en')
         if (item === 'pointTotal') return english ? 'Positive-pressure cells reported by the calibration algorithm on its interpolated grid.' : '标定公式输出的有效压强格数（插值格，不是原生传感器数量）'
-        if (item === 'pressure') return english ? 'Mean pressure reported by the calibration algorithm for positive-pressure cells.' : '标定公式输出的平均压强：逐格压强中正值格的算术平均'
-        if (item === 'maximumPressure') return english ? 'Maximum cell pressure reported by the calibration algorithm.' : '标定公式输出的最大逐格压强，不额外乘倍率'
+        if (item === 'pressure') return english ? 'Mean pressure reported by the calibration algorithm, converted from kPa to N/cm² (×0.1).' : '标定公式输出的平均压强，按 1 kPa = 0.1 N/cm² 换算显示'
+        if (item === 'maximumPressure') return english ? 'Maximum cell pressure reported by the calibration algorithm, converted from kPa to N/cm² (×0.1).' : '标定公式输出的最大逐格压强，按 1 kPa = 0.1 N/cm² 换算显示'
         return undefined
     }
 
@@ -792,7 +776,7 @@ function ChartsAside(props) {
     const renderDataRow = (item, colorArr) => {
         const isPressureMetric = pressDataArr.includes(item)
         const getDisplayValue = (source) => item === 'pointTotal' ? formatPointCount(source?.pointTotal) : isPressureMetric ? getMetricValue(source, item) : source?.[item]
-        const getDisplayUnit = () => item === 'total' ? 'N' : ['pressure', 'maximumPressure'].includes(item) ? 'kPa' : item === 'areaTotal' ? 'cm²' : item === 'pointTotal' ? (String(i18n.language || '').startsWith('en') ? 'cells' : '个') : ''
+        const getDisplayUnit = () => item === 'total' ? 'N' : ['pressure', 'maximumPressure'].includes(item) ? CHART_PRESSURE_UNIT : item === 'areaTotal' ? 'cm²' : item === 'pointTotal' ? (String(i18n.language || '').startsWith('en') ? 'cells' : '个') : ''
         if (hasBoxStats()) {
             // 多框选模式
             const allBoxRows = []
@@ -874,20 +858,6 @@ function ChartsAside(props) {
                 <ChartPanel
                     className="chartAndDataContent"
                     title={metricDisplay.curveLabel}
-                    actions={(
-                        <Tooltip title={t('switchPressureMetric')}>
-                            <Button
-                                className="pressureMetricSwap"
-                                type="text"
-                                size="small"
-                                icon={<SwapOutlined />}
-                                aria-label={t('switchPressureMetric')}
-                                onClick={() => {
-                                    useEquipStore.getState().setPressureMetricMode(metricDisplay.nextMode)
-                                }}
-                            />
-                        </Tooltip>
-                    )}
                     legend={renderLegend(pressColorArr)}
                 >
                     <div ref={myChart1Dom} id="myChart1" className="chartCanvas" style={{ opacity: '0.8' }}></div>

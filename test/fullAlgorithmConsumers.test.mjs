@@ -29,7 +29,7 @@ function completeItem(key, full = false) {
   }
 }
 
-test('UI, reports and export retain original force/area and derive pressure only as 10F/A', () => {
+test('legacy summaries retain 10F/A while export uses the saved per-cell pressure diagnostics', () => {
   for (const key of ['endi-sit', 'endi-back']) {
     const { expected, actual, type } = completeItem(key)
     const algorithm = actual.algorithmMetrics
@@ -49,10 +49,11 @@ test('UI, reports and export retain original force/area and derive pressure only
     assert.equal(canonical.effectiveArea, expected.areaMetrics.areaCm2)
     assert.equal(canonical.pressureAverage, expectedPressure)
     assert.equal(canonical.pressureMax, null)
-    assert.equal(getExportMetricStats(canonical, 'pressure').total, expected.forceMetrics.forceN)
-    assert.equal(getExportMetricStats(canonical, 'force').total, expected.forceMetrics.forceN)
-    assert.equal(getExportMetricStats(canonical, 'pressure').aver, expectedPressure)
-    assert.equal(getExportMetricStats(canonical, 'force').aver, expectedPressure)
+    const exported = getExportMetricStats(canonical)
+    assert.equal(exported.total, expected.forceMetrics.forceN)
+    assert.equal(exported.aver, expected.pressureMetrics.avgPressureKPa)
+    assert.equal(exported.max, expected.pressureMetrics.maxPressureKPa)
+    assert.equal(exported.count, expected.pressureMetrics.pointPressureCount)
     const local = getPressureMetricSummary(actual.arr, key, 'pressure', {
       algorithmMetrics: algorithm, pressureArr: actual.pressureArr,
       calibrationValidMask: actual.calibrationValidMask,
@@ -82,7 +83,7 @@ test('missing original inputs remain unavailable through UI and export summaries
   assert.equal(full.forceN, null)
   assert.equal(full.areaCm2, null)
   const canonical = getCanonicalMetricStats('endi-sit', item)
-  assert.deepEqual(getExportMetricStats(canonical, 'pressure'), { max: null, aver: null, total: null })
+  assert.deepEqual(getExportMetricStats(canonical), { max: null, aver: null, count: null, maxIndex: null, total: null })
   const display = summarizePressureDisplayMatrix(item.pressureArr, 'endi-sit', 'pressure', null, item.algorithmMetrics)
   assert.equal(display.max, null)
   assert.equal(display.average, null)

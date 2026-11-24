@@ -34,7 +34,7 @@ import { useThreeDisplayData } from '../../hooks/useThreeDisplayData'
 import NumThres from '../../components/three/NumThres'
 import { buildFallbackParams } from '../../util/request'
 import { formatSelectionName } from '../../util/selectionName'
-import { loadVisualSettingValue, normalizeVisualColorSetting, normalizeVisualSettingMax, VISUAL_COLOR_SETTING_DEFAULT } from '../../util/visualSettingStorage'
+import { loadVisualSettingValue, normalizeVisualColorSetting, normalizeVisualSettingDefaults, normalizeVisualSettingMax, VISUAL_COLOR_SETTING_DEFAULT } from '../../util/visualSettingStorage'
 import { loadPressureRuntimeConfig } from '../../util/pressureConfig'
 
 export const pageContext = createContext(null)
@@ -320,9 +320,8 @@ function Test() {
     const storedSettingValue = localStorage.getItem('setValueData') ? JSON.parse(localStorage.getItem('setValueData')) : {}
     const setValueData = {
         gauss: 2,
-        filter: 30,
+        filter: 0,
         height: 80,
-        coherent: 1,
         autoColor: 1,
         ...storedSettingValue,
         color: normalizeVisualColorSetting(storedSettingValue.color, VISUAL_COLOR_SETTING_DEFAULT),
@@ -348,14 +347,14 @@ function Test() {
         const processingConfig = {
             filter: visualSettingValue.filter,
             gauss: visualSettingValue.gauss,
-            coherent: visualSettingValue.coherent,
+            coherent: 1,
         }
         axios.post(`${localAddress}/setFrameProcessingConfig`, { processingConfig }).catch((err) => {
             if (!useEquipStore.getState().collecting) {
                 console.warn('[FrameProcessing] Config sync failed:', err?.message || err)
             }
         })
-    }, [systemType, visualSettingValue.gauss, visualSettingValue.filter, visualSettingValue.coherent])
+    }, [systemType, visualSettingValue.gauss, visualSettingValue.filter])
 
     useLayoutEffect(() => {
         const { setSystemType, setSystemTypeArr } = useEquipStore.getState()
@@ -366,11 +365,12 @@ function Test() {
             const optimalObj = result.optimalObj
             const maxObj = result.maxObj
             const currentMaxObj = normalizeVisualSettingMax(maxObj[type])
+            const defaults = normalizeVisualSettingDefaults(optimalObj[type], currentMaxObj)
             setSystemType(type)
 
-            useEquipStore.getState().setSettingValue(loadVisualSettingValue(type, optimalObj[type], currentMaxObj))
+            useEquipStore.getState().setSettingValue(loadVisualSettingValue(type, defaults, currentMaxObj))
             useEquipStore.getState().setSettingValueMax(currentMaxObj)
-            useEquipStore.getState().setSettingValueOptimal(optimalObj[type])
+            useEquipStore.getState().setSettingValueOptimal(defaults)
 
             if (typeArr) {
                 try {

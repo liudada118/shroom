@@ -13,7 +13,7 @@ export function useThreeDisplayData(sourceRef) {
       displayRef.current = next
       state.setThreeDisplayStatus(next)
     }
-    // One temporal step per incoming matrix, never per animation frame.
+    // Refresh when the source matrix or its display filters change.
     const unsubscribe = useEquipStore.subscribe(update)
     update()
     return unsubscribe

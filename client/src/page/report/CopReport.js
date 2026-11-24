@@ -4,27 +4,24 @@ import { ArrowLeftOutlined, DownloadOutlined, FilePdfOutlined } from '@ant-desig
 import axios from 'axios'
 import * as echarts from 'echarts'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { localAddress } from '../../util/constant'
+import { localAddress, pointConfig } from '../../util/constant'
 import { buildFallbackParams } from '../../util/request'
-import { getRawAdcValues, getPhysicalFrameSummary, summarizeAdcValues } from '../../components/contrast/adcMetrics'
+import { PRESSURE_VISUALIZATION_UNIT } from '../../util/pressureVisualization'
+import { buildCalibratedReportSurface, inferReportMatrixSize } from './calibratedReportStats'
 import { useEquipStore } from '../../store/equipStore'
 import { jetWhite3NoWhite } from '../../assets/util/line'
 import { AsyncState } from '../../ui'
 import './CopReport.scss'
 
 const COP_REPORT_SELECTION_PREFIX = 'copReportSelection:'
-const POINT_SPACING_MM = 10
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value))
-const formatNumber = (value, digits = 2) => value != null && Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : '-'
-const meanMetric = (items, field) => !items.length || items.some(item => item[field] == null)
-  ? null : items.reduce((sum, item) => sum + item[field], 0) / items.length
-const maxMetric = (items, field) => !items.length || items.some(item => item[field] == null)
-  ? null : Math.max(...items.map(item => item[field]))
+const formatNumber = (value, digits = 2) => value != null && Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : '—'
+const formatCenter = ({ copX, copY }) => Number.isFinite(copX) && Number.isFinite(copY)
+  ? `(${formatNumber(copX)}, ${formatNumber(copY)})` : '—'
+const formatOffset = (value, positive, negative) => Number.isFinite(value)
+  ? `${formatNumber(value)}${value === 0 ? '' : ` (${value > 0 ? positive : negative})`}` : '—'
 const safeArray = (value) => Array.isArray(value) ? value : []
-const pressureFromForceArea = (force, area) => force != null && area != null && Number.isFinite(force) && area > 0
-  ? 10 * force / area : null
-const getMatrixMetricValues = (matrix) => getRawAdcValues(matrix)
 const downsample = (items, limit = 160) => {
   if (!Array.isArray(items) || items.length <= limit) return items || []
   const bucketSize = Math.ceil(items.length / limit)
@@ -46,16 +43,6 @@ const parseMaybeJson = (value) => {
   } catch {
     return {}
   }
-}
-
-const inferSize = (matrix) => {
-  const arr = safeArray(matrix?.arr)
-  const width = Number(matrix?.matrixMeta?.width) || Number(matrix?.width) || Number(matrix?.col)
-  const height = Number(matrix?.matrixMeta?.height) || Number(matrix?.height) || Number(matrix?.row)
-  if (width && height) return { width, height }
-  const side = Math.sqrt(arr.length)
-  if (Number.isInteger(side) && side > 0) return { width: side, height: side }
-  return { width: arr.length || 1, height: 1 }
 }
 
 const getMatrixKeys = (frames = []) => {
@@ -169,131 +156,28 @@ const normalizeSelections = (selectValue, matrixKey, matrixSize) => {
   }).filter(Boolean)
 }
 
-const calcFrameMetrics = (matrix, rect = null) => {
-  const raw = getRawAdcValues(matrix)
-  const { width, height } = inferSize(matrix)
-  const scope = rect || { xStart: 0, yStart: 0, xEnd: width, yEnd: height }
-  const scoped = []
-  for (let y = scope.yStart; y < scope.yEnd; y++) {
-    for (let x = scope.xStart; x < scope.xEnd; x++) scoped.push(raw[y * width + x])
-  }
-  const scopeWidth = Math.max(1, scope.xEnd - scope.xStart)
-  const scopeHeight = Math.max(1, scope.yEnd - scope.yStart)
-  const adc = summarizeAdcValues(scoped, scopeWidth, scopeHeight)
-  const full = getPhysicalFrameSummary(matrix, rect)
-  const centerX = adc.center ? scope.xStart + adc.center.x * (scopeWidth - 1) : null
-  const centerY = adc.center ? scope.yStart + adc.center.y * (scopeHeight - 1) : null
-  return {
-    pAvg: full.pressureKPa,
-    pSum: full.forceN,
-    forceSum: full.forceN,
-    effectiveArea: full.areaCm2,
-    adcSum: adc.sum,
-    adcMax: adc.max,
-    adcAverage: adc.average,
-    effectivePoints: adc.points,
-    copX: centerX == null ? null : (centerX - (width - 1) / 2) * POINT_SPACING_MM,
-    copY: centerY == null ? null : ((height - 1) / 2 - centerY) * POINT_SPACING_MM,
-    statisticsSource: 'full-sensor-force-area-pressure-and-raw-adc',
-  }
-}
-const buildAverageMap = (frames, matrixKey) => {
-  const firstMatrix = frames[0]?.data?.[matrixKey]
-  const { width, height } = inferSize(firstMatrix)
-  const sum = Array(width * height).fill(0)
-  let count = 0
-  frames.forEach((frame) => {
-    const arr = getMatrixMetricValues(frame?.data?.[matrixKey])
-    if (arr.length !== sum.length || arr.some(value => value == null)) return
-    count++
-    arr.forEach((value, index) => { sum[index] += Number(value) || 0 })
-  })
-  return { arr: count ? sum.map((value) => value / count) : sum.map(() => null), width, height }
-}
-
-const buildSingleAnalysis = (payload, matrixKey, metricMode = 'adc') => {
+const buildSingleAnalysis = (payload, matrixKey) => {
   const frames = safeArray(payload?.frames)
-  if (!frames.length || !matrixKey) return null
-  const averageMatrix = buildAverageMap(frames, matrixKey, metricMode)
-  const size = inferSize(averageMatrix)
+  const firstMatrix = frames.find(frame => Array.isArray(frame.data?.[matrixKey]?.arr))?.data[matrixKey]
+  if (!firstMatrix) return null
+  const size = inferReportMatrixSize(firstMatrix)
   const selections = normalizeSelections(payload?.select, matrixKey, size)
-  const metrics = frames.map((frame) => calcFrameMetrics(frame.data?.[matrixKey], null, matrixKey, metricMode))
   const durationSeconds = Number(payload?.durationMs) > 0 ? Number(payload.durationMs) / 1000 : Math.max(1, frames.length / (Number(payload?.sampleRate) || 60))
-  const copSeries = metrics.filter((item) => Number.isFinite(item.copX) && Number.isFinite(item.copY))
-  const pathLength = copSeries.reduce((sum, item, index) => {
-    if (!index) return 0
-    const prev = copSeries[index - 1]
-    return sum + Math.hypot(item.copX - prev.copX, item.copY - prev.copY)
-  }, 0)
-  const swayX = copSeries.length ? Math.max(...copSeries.map((item) => item.copX)) - Math.min(...copSeries.map((item) => item.copX)) : 0
-  const swayY = copSeries.length ? Math.max(...copSeries.map((item) => item.copY)) - Math.min(...copSeries.map((item) => item.copY)) : 0
-  const avgCopX = copSeries.length ? copSeries.reduce((sum, item) => sum + item.copX, 0) / copSeries.length : 0
-  const avgCopY = copSeries.length ? copSeries.reduce((sum, item) => sum + item.copY, 0) / copSeries.length : 0
-  const avgSpeed = durationSeconds ? pathLength / durationSeconds : 0
-  const stability = clamp(100 - Math.hypot(avgCopX, avgCopY) * 0.35 - pathLength * 0.08 - avgSpeed * 1.2 - (swayX + swayY) * 0.2, 0, 100)
-  const totalSummary = {
-    pAvg: pressureFromForceArea(meanMetric(metrics, 'forceSum'), meanMetric(metrics, 'effectiveArea')),
-    pSum: meanMetric(metrics, 'forceSum'),
-    forceSum: meanMetric(metrics, 'forceSum'),
-    adcSum: meanMetric(metrics, 'adcSum'),
-    adcMax: maxMetric(metrics, 'adcMax'),
-    effectiveArea: meanMetric(metrics, 'effectiveArea'),
-    effectivePoints: meanMetric(metrics, 'effectivePoints'),
-    copX: copSeries.length ? avgCopX : null,
-    copY: copSeries.length ? avgCopY : null,
-    pathLength: copSeries.length ? pathLength : null,
-    avgSpeed: copSeries.length ? avgSpeed : null,
-    swayX: copSeries.length ? swayX : null,
-    swayY: copSeries.length ? swayY : null,
-    stability: copSeries.length ? stability : null,
-  }
-
-  const selectionAnalyses = selections.map((selection) => {
-    const series = frames.map((frame) => calcFrameMetrics(frame.data?.[matrixKey], selection.rect, matrixKey, metricMode))
-    const regionCop = series.filter((item) => item.effectivePoints > 0 && Number.isFinite(item.copX) && Number.isFinite(item.copY))
-    const regionPath = regionCop.reduce((sum, item, index) => {
-      if (!index) return 0
-      const prev = regionCop[index - 1]
-      return sum + Math.hypot(item.copX - prev.copX, item.copY - prev.copY)
-    }, 0)
-    const pSum = meanMetric(series, 'forceSum')
-    const forceSum = meanMetric(series, 'forceSum')
-    return {
-      ...selection,
-      series,
-      summary: {
-        pAvg: meanMetric(series, 'pAvg'),
-        pSum,
-        forceSum,
-        adcSum: series.length ? series.reduce((sum, item) => sum + item.adcSum, 0) / series.length : 0,
-        adcMax: Math.max(...series.map((item) => item.adcMax), 0),
-        effectiveArea: meanMetric(series, 'effectiveArea'),
-        effectivePoints: meanMetric(series, 'effectivePoints'),
-        copX: regionCop.length ? regionCop.reduce((sum, item) => sum + item.copX, 0) / regionCop.length : null,
-        copY: regionCop.length ? regionCop.reduce((sum, item) => sum + item.copY, 0) / regionCop.length : null,
-        pathLength: regionCop.length ? regionPath : null,
-      },
-    }
-  })
-
+  const [system, part] = String(matrixKey).split('-')
+  const surface = buildCalibratedReportSurface(frames, matrixKey, size, selections, durationSeconds, pointConfig[system]?.[part])
   return {
+    ...surface,
     matrixKey,
     frames,
-    averageMatrix,
     size,
-    metrics,
-    totalSummary,
-    selections: selectionAnalyses,
     sampleRate: Number(payload?.sampleRate) || (frames.length / durationSeconds),
     durationSeconds,
   }
 }
 
-const buildAnalysis = (payload, metricMode = 'adc') => {
-  const keys = getReportMatrixKeys(payload)
-  const orderedKeys = keys
-  const analyses = orderedKeys
-    .map((key) => buildSingleAnalysis(payload, key, metricMode))
+const buildAnalysis = (payload) => {
+  const analyses = getReportMatrixKeys(payload)
+    .map((key) => buildSingleAnalysis(payload, key))
     .filter(Boolean)
   if (!analyses.length) return null
   return {
@@ -309,18 +193,17 @@ const heatColor = (value, max) => {
   return `rgb(${r},${g},${b})`
 }
 
-const HEATMAP_DESCRIPTION = 'X轴为横向点位，Y轴为纵向点位；颜色仅表示原始 ADC，未进行补偿、过滤或置零。'
-const COP_DESCRIPTION = '基于原始 ADC 加权的空间中心。X轴为左右偏移，Y轴为上下偏移，单位均为 mm；不代表逐点力学真值。'
-const FORCE_TREND_DESCRIPTION = 'X轴表示采集时间，单位为 s；Y轴表示压力总和，单位为 N。'
-const COP_DX_TREND_DESCRIPTION = 'X轴为采集时间(s)；Y轴为原始 ADC 加权中心的左右偏移(mm)。'
+const HEATMAP_DESCRIPTION = 'X轴为横向点位，Y轴为纵向点位。颜色表示各点的历史平均标定压强。'
+const COP_DESCRIPTION = '基于逐格标定压强计算的重心。X轴为左右偏移，Y轴为前后偏移，单位均为 mm。'
+const FORCE_TREND_DESCRIPTION = 'X轴表示采集时间（s），Y轴表示标定公式的压力总和（N）。'
+const COP_DX_TREND_DESCRIPTION = 'X轴表示采集时间（s），Y轴表示压强重心的左右偏移（mm）。'
 
 const getForceTotalSeries = (items) => safeArray(items).map((item) => item?.forceSum ?? null)
-const getAdcTotalSeries = (items) => safeArray(items).map((item) => item?.adcSum ?? null)
 
 function Heatmap({ matrix, selections = [], activeSelection = null, title, description = HEATMAP_DESCRIPTION }) {
   const arr = safeArray(matrix?.arr)
-  const { width, height } = inferSize(matrix)
-  const max = Math.max(...arr, 1)
+  const { width, height } = inferReportMatrixSize(matrix)
+  const max = Math.max(0, ...arr.filter(Number.isFinite))
   const axisLeft = 7
   const axisRight = 2
   const axisTop = 2
@@ -329,7 +212,7 @@ function Heatmap({ matrix, selections = [], activeSelection = null, title, descr
     <div className="report-chart">
       <div className="chart-title">{title}</div>
       {description ? <div className="chart-description">{description}</div> : null}
-      <svg
+      {arr.some(Number.isFinite) ? <svg
         viewBox={`${-axisLeft} ${-axisTop} ${width + axisLeft + axisRight} ${height + axisTop + axisBottom}`}
         className="heatmap-svg"
         preserveAspectRatio="xMidYMid meet"
@@ -360,7 +243,7 @@ function Heatmap({ matrix, selections = [], activeSelection = null, title, descr
           fontSize="2.5"
           transform="rotate(-90)"
         >Y（传感点）</text>
-      </svg>
+      </svg> : <div className="report-chart-empty">暂无逐格标定压强</div>}
     </div>
   )
 }
@@ -414,9 +297,7 @@ function LineChart({
   sampleRate = 0,
   description = '',
 }) {
-  const source = series
-    .map((value, index) => ({ value: value == null ? NaN : Number(value), index }))
-    .filter((item) => Number.isFinite(item.value))
+  const source = series.map((value, index) => ({ value: Number.isFinite(value) ? value : null, index }))
   const sampled = downsample(source, 180)
   const sampleRateValue = Number(sampleRate)
   const hasSampleRate = Number.isFinite(sampleRateValue) && sampleRateValue > 0
@@ -474,11 +355,14 @@ function LineChart({
     }],
   }), [chartData, color, sampled.length, xLabel, xUnit, yLabel, yUnit])
 
-  return <ReportEChart title={title} option={option} description={description} />
+  return series.some(Number.isFinite)
+    ? <ReportEChart title={title} option={option} description={description} />
+    : <EmptyChart title={title} description={description} />
 }
 
 function CopChart({ series = [], title, description = COP_DESCRIPTION }) {
-  const points = downsample(series.filter((item) => Number.isFinite(item.copX) && Number.isFinite(item.copY)), 180)
+  const samples = downsample(series, 180)
+  const points = samples.filter((item) => Number.isFinite(item.copX) && Number.isFinite(item.copY))
   const rawMaxAbs = Math.max(40, ...points.flatMap((item) => [Math.abs(item.copX), Math.abs(item.copY)]))
   const maxAbs = Math.ceil(rawMaxAbs / 10) * 10
   const axisInterval = maxAbs / 2
@@ -544,7 +428,7 @@ function CopChart({ series = [], title, description = COP_DESCRIPTION }) {
       {
         name: 'COP',
         type: 'line',
-        data: points.map((item) => [item.copX, item.copY]),
+        data: samples.map((item) => [item.copX, item.copY]),
         showSymbol: false,
         lineStyle: { color: '#1d4ed8', width: 2 },
       },
@@ -570,9 +454,21 @@ function CopChart({ series = [], title, description = COP_DESCRIPTION }) {
         itemStyle: { color: '#dc2626' },
       },
     ],
-  }), [axisInterval, end, maxAbs, points, start])
+  }), [axisInterval, end, maxAbs, samples, start])
 
-  return <ReportEChart title={title} option={option} className="cop-echart" description={description} />
+  return series.some(item => Number.isFinite(item.copX) && Number.isFinite(item.copY))
+    ? <ReportEChart title={title} option={option} className="cop-echart" description={description} />
+    : <EmptyChart title={title} description={description} message="暂无可计算重心的逐格压强" />
+}
+
+function EmptyChart({ title, description, message = '暂无可用数据' }) {
+  return (
+    <div className="report-chart">
+      <div className="chart-title">{title}</div>
+      {description ? <div className="chart-description">{description}</div> : null}
+      <div className="report-chart-empty">{message}</div>
+    </div>
+  )
 }
 
 function MetricCard({ label, value, unit }) {
@@ -593,9 +489,6 @@ function CopReport() {
   const [loading, setLoading] = useState(true)
   const [payload, setPayload] = useState(null)
   const [exporting, setExporting] = useState(false)
-  const pressureMetricMode = 'adc'
-  const metricName = 'ADC'
-  const metricUnit = 'ADC'
   const query = new URLSearchParams(location.search)
   const date = query.get('date') || query.get('time') || ''
   const source = query.get('source') || ''
@@ -635,7 +528,7 @@ function CopReport() {
     }).finally(() => setLoading(false))
   }, [date, source, fileName, selectionId])
 
-  const analysis = useMemo(() => buildAnalysis(payload, pressureMetricMode), [payload, pressureMetricMode])
+  const analysis = useMemo(() => buildAnalysis(payload), [payload])
   const generatedTime = payload?.generatedAt ? new Date(payload.generatedAt).toLocaleString() : new Date().toLocaleString()
 
   const backToHome = () => {
@@ -695,7 +588,7 @@ function CopReport() {
       </div>
 
       <main className="cop-report-sheet">
-        <h1>原始 ADC 加权中心分析报告</h1>
+        <h1>标定压强与 COP 分析报告</h1>
         <section className="report-meta">
           <div><span>历史文档名称：</span>{payload.name || payload.date}</div>
           <div><span>历史文档ID：</span>{payload.id}</div>
@@ -712,14 +605,14 @@ function CopReport() {
             <MetricCard label="采样时长" value={formatNumber(analysis.durationSeconds, 2)} unit="秒" />
             <MetricCard label="采样率" value={formatNumber(analysis.sampleRate, 1)} unit="帧/秒" />
             <MetricCard label="矩阵尺寸" value={`${size.width} x ${size.height}`} unit="" />
-            <MetricCard label="矩阵数据" value="原始 ADC" unit="" />
+            <MetricCard label="矩阵数据" value="标定压强" unit={PRESSURE_VISUALIZATION_UNIT} />
             <MetricCard label="坐标单位" value="mm" unit="" />
           </div>
         </ReportSection>
 
-        <ReportSection index="2" title={`${primaryLabel}${metricName}分布与COP轨迹`}>
+        <ReportSection index="2" title={`${primaryLabel}压强分布与COP轨迹`}>
           <div className="chart-grid four">
-            <Heatmap matrix={averageMatrix} selections={selections} title={`${primaryLabel}平均${metricName}热力图 (${metricUnit})`} />
+            <Heatmap matrix={averageMatrix} selections={selections} title={`${primaryLabel}平均压强热力图 (${PRESSURE_VISUALIZATION_UNIT})`} />
             <CopChart series={metrics} title={`${primaryLabel}COP轨迹图 (mm)`} />
             <Heatmap matrix={averageMatrix} selections={selections} title={`${primaryLabel}框选区域叠加图`} />
             <LineChart series={getForceTotalSeries(metrics)} title={`${primaryLabel}压力总和趋势图 (N)`} color="#1d4ed8" yLabel="压力总和" yUnit="N" sampleRate={sampleRate} description={FORCE_TREND_DESCRIPTION} />
@@ -727,29 +620,11 @@ function CopReport() {
         </ReportSection>
 
         <ReportSection index="3" title={`${primaryLabel}统计指标`}>
-          <DataTable
-            columns={['总力 F (N)', '面积 A (cm²)', '压强 P (kPa)']}
-            rows={[[
-              formatNumber(totalSummary.pSum),
-              formatNumber(totalSummary.effectiveArea),
-              formatNumber(totalSummary.pAvg),
-            ]]}
-          />
+          <SurfaceMetricsTable summary={totalSummary} />
         </ReportSection>
 
         <ReportSection index="4" title={`${primaryLabel}COP分析`}>
-          <DataTable
-            columns={['COP坐标 (mm)', '左右偏移 Dx (mm)', '前后偏移 Dy (mm)', '轨迹长度 (mm)', '平均速度 (mm/s)', '摆动范围 (mm)', '稳定性评分']}
-            rows={[[
-              `(${formatNumber(totalSummary.copX)}, ${formatNumber(totalSummary.copY)})`,
-              `${formatNumber(totalSummary.copX)} ${totalSummary.copX >= 0 ? '(右)' : '(左)'}`,
-              `${formatNumber(totalSummary.copY)} ${totalSummary.copY >= 0 ? '(前)' : '(后)'}`,
-              formatNumber(totalSummary.pathLength),
-              formatNumber(totalSummary.avgSpeed),
-              `${formatNumber(totalSummary.swayX)} / ${formatNumber(totalSummary.swayY)}`,
-              formatNumber(totalSummary.stability, 1),
-            ]]}
-          />
+          <CopMetricsTable summary={totalSummary} />
           <div className="chart-grid two">
             <CopChart series={metrics} title={`${primaryLabel}COP轨迹详图`} />
             <LineChart series={metrics.map((item) => item.copX)} title={`${primaryLabel}COP偏移趋势图 Dx`} color="#1677ff" yLabel="左右偏移 Dx" yUnit="mm" sampleRate={sampleRate} description={COP_DX_TREND_DESCRIPTION} />
@@ -757,52 +632,12 @@ function CopReport() {
         </ReportSection>
 
         <ReportSection index="5" title="框选区域总览">
-          {selections.length ? (
-            <DataTable
-              columns={['序号', '区域名称', '形状类型', '矩阵格数', 'ADC总和', 'ADC最大值', 'ADC正值点数']}
-              rows={selections.map((selection, index) => [
-                index + 1,
-                selection.name,
-                selection.shapeType,
-                selection.rect.width * selection.rect.height,
-                formatNumber(selection.summary.adcSum),
-                formatNumber(selection.summary.adcMax),
-                formatNumber(selection.summary.effectivePoints, 0),
-              ])}
-            />
-          ) : (
-            <div className="empty-note">该历史文档未包含框选区域。</div>
-          )}
+          <SelectionOverview selections={selections} surfaceForce={totalSummary.forceSum} />
         </ReportSection>
 
         {selections.length ? (
           <ReportSection index="6" title="框选区域详细分析">
-            {selections.map((selection, index) => (
-              <div className="selection-detail" key={selection.id}>
-                <h3><span style={{ background: selection.color }}>{index + 1}</span>{selection.name}</h3>
-                <div className="selection-detail-grid">
-                  <Heatmap matrix={averageMatrix} selections={[selection]} activeSelection={selection} title="区域叠加图" />
-                  <LineChart series={getAdcTotalSeries(selection.series)} title="区域 ADC 总和趋势" color={selection.color} yLabel="ADC总和" yUnit="ADC" sampleRate={sampleRate} description="局部原始 ADC 空间统计，不换算局部力或压强。" />
-                  <CopChart series={selection.series} title={`${primaryLabel}区域局部COP轨迹 (mm)`} />
-                  <DataTable
-                    columns={['指标', '数值']}
-                    rows={[
-                      ['ADC总和 (ADC)', formatNumber(selection.summary.adcSum, 0)],
-                      ['ADC最大值 (ADC)', formatNumber(selection.summary.adcMax)],
-                      ['ADC正值点数 (个)', formatNumber(selection.summary.effectivePoints, 0)],
-                      ['局部 ADC 加权中心 (mm)', `(${formatNumber(selection.summary.copX)}, ${formatNumber(selection.summary.copY)})`],
-                    ]}
-                  />
-                  <div className="region-info">
-                    <b>区域信息</b>
-                    <p>形状类型：{selection.shapeType}</p>
-                    <p>坐标范围：X {selection.rect.xStart}-{selection.rect.xEnd - 1}，Y {selection.rect.yStart}-{selection.rect.yEnd - 1}</p>
-                    <p>矩阵面积：{selection.rect.width} x {selection.rect.height}</p>
-                    <p>所属表面：{getMatrixLabel(selection.sensorPart)}</p>
-                  </div>
-                </div>
-              </div>
-            ))}
+            <SelectionDetails selections={selections} averageMatrix={averageMatrix} label={primaryLabel} sampleRate={sampleRate} />
           </ReportSection>
         ) : null}
 
@@ -811,7 +646,6 @@ function CopReport() {
             key={surfaceAnalysis.matrixKey}
             analysis={surfaceAnalysis}
             indexLabel={`${selections.length ? 7 : 6}.${index + 1}`}
-            metricMode={pressureMetricMode}
           />
         ))}
 
@@ -819,14 +653,15 @@ function CopReport() {
           <div className="appendix-grid">
             <div>
               <b>计算公式</b>
-              <p>ADC 加权中心：X = Σ(ADCᵢ × xᵢ) / ΣADCᵢ，Y = Σ(ADCᵢ × yᵢ) / ΣADCᵢ。</p>
-              <p>轨迹长度：相邻COP点距离累加。</p>
-              <p>平均速度：轨迹长度 / 有效采样时长。</p>
+              <p>压强加权重心 X = Σ(Pᵢ × xᵢ) / ΣPᵢ，Y = Σ(Pᵢ × yᵢ) / ΣPᵢ。</p>
+              <p>轨迹长度为连续有效帧之间的重心移动距离之和。</p>
+              <p>平均速度为轨迹长度除以采样时长。</p>
             </div>
             <div>
               <b>物理统计口径</b>
-              <p>总力 F 与面积 A 来自附件算法，压强 P = 10F/A (kPa)。</p>
-              <p>框选仅统计原始 ADC；不分配局部力、面积或压强。</p>
+              <p>整面最大压强取各帧标定峰值的最大值。平均压强与有效点数取有效帧的平均值，有效点数四舍五入显示为整数。</p>
+              <p>压力总和和受压面积取各帧对应标定结果的平均值。</p>
+              <p>框选压强、点数和重心取区域内的标定网格。局部总力或面积缺少标定结果时显示为“—”。</p>
             </div>
             <div>
               <b>数据说明</b>
@@ -842,13 +677,11 @@ function CopReport() {
   )
 }
 
-function SurfaceAnalysisReport({ analysis, indexLabel, metricMode = 'adc' }) {
+function SurfaceAnalysisReport({ analysis, indexLabel }) {
   const { totalSummary, averageMatrix, metrics, selections, size, matrixKey, sampleRate } = analysis
   const label = getMatrixLabel(matrixKey)
-  const metricName = 'ADC'
-  const metricUnit = 'ADC'
   return (
-    <ReportSection index={indexLabel} title={`${label}${metricName}分布与COP分析`}>
+    <ReportSection index={indexLabel} title={`${label}压强分布与COP分析`}>
       <div className="surface-summary">
         <div><span>传感面：</span>{label}</div>
         <div><span>传感器类型：</span>{getSensorTypeName(matrixKey)}</div>
@@ -856,58 +689,127 @@ function SurfaceAnalysisReport({ analysis, indexLabel, metricMode = 'adc' }) {
         <div><span>框选数量：</span>{selections.length}</div>
       </div>
       <div className="chart-grid four">
-        <Heatmap matrix={averageMatrix} selections={selections} title={`${label}平均${metricName}热力图 (${metricUnit})`} />
+        <Heatmap matrix={averageMatrix} selections={selections} title={`${label}平均压强热力图 (${PRESSURE_VISUALIZATION_UNIT})`} />
         <CopChart series={metrics} title={`${label} COP轨迹图 (mm)`} />
         <Heatmap matrix={averageMatrix} selections={selections} title={`${label}框选叠加图`} />
         <LineChart series={getForceTotalSeries(metrics)} title={`${label}压力总和趋势 (N)`} color="#1d4ed8" yLabel="压力总和" yUnit="N" sampleRate={sampleRate} description={FORCE_TREND_DESCRIPTION} />
       </div>
-      <DataTable
-        columns={['总力 F (N)', '面积 A (cm²)', '压强 P (kPa)']}
-        rows={[[
-          formatNumber(totalSummary.pSum),
-          formatNumber(totalSummary.effectiveArea),
-          formatNumber(totalSummary.pAvg),
-        ]]}
-      />
-      <DataTable
-        columns={['COP坐标 (mm)', '左右偏移 Dx (mm)', '前后偏移 Dy (mm)', '轨迹长度 (mm)', '平均速度 (mm/s)', '摆动范围 (mm)', '稳定性评分']}
-        rows={[[
-          `(${formatNumber(totalSummary.copX)}, ${formatNumber(totalSummary.copY)})`,
-          formatNumber(totalSummary.copX),
-          formatNumber(totalSummary.copY),
-          formatNumber(totalSummary.pathLength),
-          formatNumber(totalSummary.avgSpeed),
-          `${formatNumber(totalSummary.swayX)} / ${formatNumber(totalSummary.swayY)}`,
-          formatNumber(totalSummary.stability, 1),
-        ]]}
-      />
+      <SurfaceMetricsTable summary={totalSummary} />
+      <CopMetricsTable summary={totalSummary} />
+      <SelectionOverview selections={selections} surfaceForce={totalSummary.forceSum} />
       {selections.length ? (
         <div className="surface-selection-list">
-          {selections.map((selection, index) => (
-            <div className="selection-detail compact" key={selection.id}>
-              <h3><span style={{ background: selection.color }}>{index + 1}</span>{selection.name}</h3>
-              <div className="selection-detail-grid">
-                <Heatmap matrix={averageMatrix} selections={[selection]} activeSelection={selection} title="区域叠加图" />
-                <LineChart series={getAdcTotalSeries(selection.series)} title="区域 ADC 总和趋势" color={selection.color} yLabel="ADC总和" yUnit="ADC" sampleRate={sampleRate} description="局部原始 ADC 空间统计，不换算局部力或压强。" />
-                <CopChart series={selection.series} title={`${label}区域局部COP轨迹 (mm)`} />
-                <DataTable
-                  columns={['指标', '数值']}
-                  rows={[
-                    ['ADC总和 (ADC)', formatNumber(selection.summary.adcSum)],
-                    ['ADC最大值 (ADC)', formatNumber(selection.summary.adcMax)],
-                    ['ADC正值点数 (个)', formatNumber(selection.summary.effectivePoints, 0)],
-                    ['局部 ADC 加权中心 (mm)', `(${formatNumber(selection.summary.copX)}, ${formatNumber(selection.summary.copY)})`],
-                  ]}
-                />
-              </div>
-            </div>
-          ))}
+          <SelectionDetails selections={selections} averageMatrix={averageMatrix} label={label} sampleRate={sampleRate} />
         </div>
-      ) : (
-        <div className="empty-note">{label}未包含框选区域。</div>
-      )}
+      ) : null}
     </ReportSection>
   )
+}
+
+function SurfaceMetricsTable({ summary }) {
+  return (
+    <DataTable
+      columns={[
+        `最大压强 (${PRESSURE_VISUALIZATION_UNIT})`, `平均压强 (${PRESSURE_VISUALIZATION_UNIT})`,
+        '压力总和 (N)', 'ADC总和 (ADC)', 'ADC最大值 (ADC)', '有效面积 (cm²)', '有效点数 (个)',
+      ]}
+      rows={[[
+        formatNumber(summary.pMax, 3),
+        formatNumber(summary.pAvg, 3),
+        formatNumber(summary.forceSum),
+        formatNumber(summary.adcSum, 0),
+        formatNumber(summary.adcMax, 0),
+        formatNumber(summary.effectiveArea),
+        formatNumber(summary.effectivePoints, 0),
+      ]]}
+    />
+  )
+}
+
+function CopMetricsTable({ summary }) {
+  return (
+    <DataTable
+      columns={['COP坐标 (mm)', '左右偏移 Dx (mm)', '前后偏移 Dy (mm)', '轨迹长度 (mm)', '平均速度 (mm/s)', '摆动范围 (mm)', '稳定性评分']}
+      rows={[[
+        formatCenter(summary),
+        formatOffset(summary.copX, '右', '左'),
+        formatOffset(summary.copY, '前', '后'),
+        formatNumber(summary.pathLength),
+        formatNumber(summary.avgSpeed),
+        Number.isFinite(summary.swayX) && Number.isFinite(summary.swayY)
+          ? `${formatNumber(summary.swayX)} / ${formatNumber(summary.swayY)}` : '—',
+        formatNumber(summary.stability, 1),
+      ]]}
+    />
+  )
+}
+
+function SelectionOverview({ selections, surfaceForce }) {
+  if (!selections.length) return <div className="empty-note">该传感面未包含框选区域。</div>
+  return (
+    <DataTable
+      columns={[
+        '序号', '区域名称', '形状类型', '有效面积 (cm²)', '压力总和 (N)', '总力占比 (%)',
+        `最大压强 (${PRESSURE_VISUALIZATION_UNIT})`, `平均压强 (${PRESSURE_VISUALIZATION_UNIT})`,
+        '有效点数 (个)', 'COP坐标 (mm)',
+      ]}
+      rows={selections.map(({ name, shapeType, summary }, index) => [
+        index + 1,
+        name,
+        shapeType,
+        formatNumber(summary.effectiveArea),
+        formatNumber(summary.forceSum),
+        formatNumber(Number.isFinite(summary.forceSum) && surfaceForce > 0 ? 100 * summary.forceSum / surfaceForce : null, 1),
+        formatNumber(summary.pMax, 3),
+        formatNumber(summary.pAvg, 3),
+        formatNumber(summary.effectivePoints, 0),
+        formatCenter(summary),
+      ])}
+    />
+  )
+}
+
+function SelectionDetails({ selections, averageMatrix, label, sampleRate }) {
+  return selections.map((selection, index) => {
+    const { summary } = selection
+    return (
+      <div className="selection-detail" key={selection.id}>
+        <h3><span style={{ background: selection.color }}>{index + 1}</span>{selection.name}</h3>
+        <div className="selection-detail-grid">
+          <Heatmap matrix={averageMatrix} selections={[selection]} activeSelection={selection} title="区域压强叠加图" />
+          <LineChart
+            series={selection.series.map(frame => frame.pAvg)}
+            title={`区域平均压强趋势 (${PRESSURE_VISUALIZATION_UNIT})`}
+            color={selection.color}
+            yLabel="平均压强"
+            yUnit={PRESSURE_VISUALIZATION_UNIT}
+            sampleRate={sampleRate}
+          />
+          <CopChart series={selection.series} title={`${label}区域局部COP轨迹 (mm)`} />
+          <DataTable
+            columns={['指标', '数值']}
+            rows={[
+              [`最大压强 (${PRESSURE_VISUALIZATION_UNIT})`, formatNumber(summary.pMax, 3)],
+              [`平均压强 (${PRESSURE_VISUALIZATION_UNIT})`, formatNumber(summary.pAvg, 3)],
+              ['压力总和 (N)', formatNumber(summary.forceSum)],
+              ['有效面积 (cm²)', formatNumber(summary.effectiveArea)],
+              ['有效点数 (个)', formatNumber(summary.effectivePoints, 0)],
+              ['局部COP (mm)', formatCenter(summary)],
+              ['ADC总和 (ADC)', formatNumber(summary.adcSum, 0)],
+              ['ADC最大值 (ADC)', formatNumber(summary.adcMax, 0)],
+            ]}
+          />
+          <div className="region-info">
+            <b>区域信息</b>
+            <p>形状类型：{selection.shapeType}</p>
+            <p>坐标范围：X {selection.rect.xStart}-{selection.rect.xEnd - 1}，Y {selection.rect.yStart}-{selection.rect.yEnd - 1}</p>
+            <p>矩阵面积：{selection.rect.width} x {selection.rect.height}</p>
+            <p>所属表面：{getMatrixLabel(selection.sensorPart)}</p>
+          </div>
+        </div>
+      </div>
+    )
+  })
 }
 
 function ReportSection({ index, title, children }) {

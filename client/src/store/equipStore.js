@@ -1,13 +1,11 @@
 import { create } from 'zustand'
 import { maxObj } from '../assets/util/constant'
-import { loadVisualSettingValue, normalizeVisualSettingMax, VISUAL_COLOR_SETTING_DEFAULT } from '../util/visualSettingStorage'
+import { loadVisualSettingValue, normalizeVisualSettingMax, VISUAL_PRESSURE_DEFAULTS } from '../util/visualSettingStorage'
 import { FORCE_METRIC_MODE, normalizePressureMetricMode } from '../util/pressureMetrics'
 
 // ─── 持久化设置值 ────────────────────────────────────────
-const DEFAULT_SETTINGS = { gauss: 0, color: 255, filter: 0, height: 80, coherent: 1, autoColor: 0 }
-
 function loadSettingValue() {
-  return loadVisualSettingValue('default', DEFAULT_SETTINGS, maxObj.bed)
+  return loadVisualSettingValue('default', VISUAL_PRESSURE_DEFAULTS, maxObj.bed)
 }
 
 const initialSettings = loadSettingValue()
@@ -44,7 +42,7 @@ export const useEquipStore = create((set) => ({
   // 可视化设置
   settingValue: initialSettings,
   settingValueMax: initialMaxData,
-  settingValueOptimal: initialSettings,
+  settingValueOptimal: VISUAL_PRESSURE_DEFAULTS,
   num2DZoom: 100,
   pressureMetricMode: loadPressureMetricMode(),
   threeDisplaySource: 'adc',
@@ -126,10 +124,13 @@ export const getSettingValue = () => ({
   filter: 0,
   gauss: 0,
   coherent: 1,
-  autoColor: 0,
-  color: useEquipStore.getState().threeAdcColor,
+  autoColor: Number(useEquipStore.getState().settingValue.autoColor) > 0 ? 1 : 0,
+  color: useEquipStore.getState().settingValue.color,
 })
-export const getFrameProcessingSettingValue = () => useEquipStore.getState().settingValue
+export const getFrameProcessingSettingValue = () => ({
+  ...useEquipStore.getState().settingValue,
+  coherent: 1,
+})
 export const getDisplayType = () => useEquipStore.getState().displayType
 export const getSettingValueOptimal = () => useEquipStore.getState().settingValueOptimal
 export const getSelectArr = () => useEquipStore.getState().selectArr

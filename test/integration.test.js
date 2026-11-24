@@ -10,14 +10,12 @@
  * 6. 数据库初始化
  */
 
-// 防止 SQLite 等原生模块的未捕获异常导致进程崩溃
-process.on('uncaughtException', (err) => {
-  console.error('[Test] 未捕获异常 (已拦截):', err.message)
-})
-
-const http = require('http')
-const path = require('path')
-const fs = require('fs')
+const { once } = require('node:events')
+const fs = require('node:fs')
+const http = require('node:http')
+const net = require('node:net')
+const os = require('node:os')
+const path = require('node:path')
 
 // ========== 测试框架 ==========
 let passed = 0, failed = 0, skipped = 0
@@ -69,6 +67,19 @@ function assert(condition, msg) {
 }
 
 // ========== 工具函数 ==========
+async function listenOnLoopback(server) {
+  const ready = once(server, 'listening')
+  server.listen(0, '127.0.0.1')
+  await ready
+  return server.address().port
+}
+
+function closeServer(server) {
+  return new Promise((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve())
+  })
+}
+
 function httpGet(url) {
   return new Promise((resolve, reject) => {
     http.get(url, (res) => {
@@ -194,23 +205,22 @@ const moduleTests = [
 const portTests = [
   test('isPortAvailable 检测空闲端口', async () => {
     const { isPortAvailable } = require('../util/portFinder')
-    const available = await isPortAvailable(18888)
-    assert(available === true, '端口 18888 应该可用')
+    const server = net.createServer()
+    const port = await listenOnLoopback(server)
+    await closeServer(server)
+    const available = await isPortAvailable(port)
+    assert(available === true, `端口 ${port} 应该可用`)
   }),
 
   test('isPortAvailable 检测占用端口', async () => {
     const { isPortAvailable } = require('../util/portFinder')
-    const net = require('net')
     const server = net.createServer()
-    await new Promise((resolve, reject) => {
-      server.listen(18889, () => resolve())
-      server.on('error', reject)
-    })
+    const port = await listenOnLoopback(server)
     try {
-      const available = await isPortAvailable(18889)
-      assert(available === false, '端口 18889 应该被占用')
+      const available = await isPortAvailable(port)
+      assert(available === false, `端口 ${port} 应该被占用`)
     } finally {
-      server.close()
+      await closeServer(server)
     }
   }),
 
@@ -232,50 +242,43 @@ const portTests = [
     const { listenWithRetry } = require('../util/portFinder')
     const server = http.createServer()
     const port = await listenWithRetry(server, 18890)
-    assert(typeof port === 'number', '应返回端口号')
-    assert(port >= 18890, '端口应 >= 18890')
-    server.close()
+    try {
+      assert(port === server.address().port, '应返回实际绑定的端口')
+      assert(port >= 18890, '端口应 >= 18890')
+    } finally {
+      await closeServer(server)
+    }
   }),
 
   test('listenWithRetry 端口冲突自动递增', async () => {
     const { listenWithRetry } = require('../util/portFinder')
-    const net = require('net')
-    // 先占用 18891
     const blocker = net.createServer()
-    await new Promise(resolve => blocker.listen(18891, resolve))
+    const occupiedPort = await listenOnLoopback(blocker)
+    const server = http.createServer()
     try {
-      const server = http.createServer()
-      const port = await listenWithRetry(server, 18891)
-      assert(port > 18891, `端口应 > 18891，实际: ${port}`)
-      server.close()
+      const port = await listenWithRetry(server, occupiedPort)
+      assert(port > occupiedPort, `端口应 > ${occupiedPort}，实际: ${port}`)
+      assert(port === server.address().port, '应返回实际绑定的端口')
     } finally {
-      blocker.close()
+      await Promise.all([blocker, server].filter(candidate => candidate.listening).map(closeServer))
     }
   }),
 ]
 
 // --- 3. 数据库测试 ---
-// 创建持久的测试数据库目录（整个测试期间保留）
-const testDbDir = path.join('/tmp', 'shroom_test_db_' + Date.now())
+let testDbDir
+let initialTestDb
 
 const dbTests = [
   test('db.js initDb 初始化数据库', async () => {
     const { initDb } = require('../util/db')
-    fs.mkdirSync(testDbDir, { recursive: true })
-    // initDb 需要 init.db 模板文件
-    const projectDb = path.join(__dirname, '..', 'db')
-    const initDbSrc = path.join(projectDb, 'init.db')
-    if (!fs.existsSync(initDbSrc)) {
-      fs.writeFileSync(path.join(testDbDir, 'init.db'), '')
-    } else {
-      fs.copyFileSync(initDbSrc, path.join(testDbDir, 'init.db'))
-    }
-    const result = initDb('test', testDbDir)
-    assert(result !== null && result !== undefined, '数据库应成功初始化')
-    assert(result.db !== undefined, '应返回 db 对象')
-    // 将 db 设置到 state 中，供后续 API 测试使用
+    testDbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shroom-integration-db-'))
+    fs.copyFileSync(path.join(__dirname, '..', 'db', 'init.db'), path.join(testDbDir, 'init.db'))
+    const { db } = await initDb('test', testDbDir)
+    initialTestDb = db
+    assert(typeof db?.all === 'function', '应返回已打开的 SQLite 数据库')
     const { state } = require('../server/state')
-    state.currentDb = result.db
+    state.currentDb = db
     state._dbPath = testDbDir
   }),
 ]
@@ -284,12 +287,15 @@ const dbTests = [
 let apiPort = null
 let wsPort = null
 let testServer = null
+let testWsHttpServer = null
+let testWsServer = null
 
 const serverTests = [
   test('Express + WebSocket 服务启动', async () => {
+    assert(initialTestDb, '测试数据库未初始化')
     const express = require('express')
     const cors = require('cors')
-    const { createWsServer, getHttpServer } = require('../server/websocket')
+    const { createWsServer } = require('../server/websocket')
     const { listenWithRetry } = require('../util/portFinder')
     const routes = require('../server/api/routes')
 
@@ -305,9 +311,10 @@ const serverTests = [
     assert(typeof apiPort === 'number', 'API 服务应成功启动')
 
     // 启动 WebSocket 服务（独立端口）
-    createWsServer()
-    const wsHttp = getHttpServer()
-    wsPort = await listenWithRetry(wsHttp, apiPort + 1)
+    const { wsHttpServer, wsServer } = createWsServer()
+    testWsHttpServer = wsHttpServer
+    testWsServer = wsServer
+    wsPort = await listenWithRetry(testWsHttpServer, apiPort + 1)
     assert(typeof wsPort === 'number', 'WebSocket 服务应成功启动')
   }),
 
@@ -331,32 +338,23 @@ const serverTests = [
 
   test('GET /getSystem 获取系统配置', async () => {
     assert(apiPort, '服务未启动')
-    try {
-      const res = await httpGet(`http://127.0.0.1:${apiPort}/getSystem`)
-      assert(res.status === 200 || res.status === 500, `状态码: ${res.status}`)
-    } catch (e) {
-      skip('配置文件不存在')
-    }
+    const res = await httpGet(`http://127.0.0.1:${apiPort}/getSystem`)
+    assert(res.status === 200 && res.data.code === 0, `加载系统配置失败: ${JSON.stringify(res.data)}`)
+    const { value, optimalObj } = res.data.data
+    const preset = optimalObj[value]
+    assert(preset?.filter === 0 && preset?.color === 1, '可视化默认值应使用标定压强单位')
   }),
 
   test('GET /getColHistory 获取采集历史', async () => {
     assert(apiPort, '服务未启动')
-    try {
-      const res = await httpGet(`http://127.0.0.1:${apiPort}/getColHistory`)
-      assert(res.status === 200 || res.status === 500, `状态码: ${res.status}`)
-    } catch (e) {
-      skip('数据库未初始化')
-    }
+    const res = await httpGet(`http://127.0.0.1:${apiPort}/getColHistory`)
+    assert(res.status === 200 && res.data.code === 0 && Array.isArray(res.data.data), '应从 SQLite 读取采集历史列表')
   }),
 
   test('POST /getDbHistory 查询历史记录', async () => {
     assert(apiPort, '服务未启动')
-    try {
-      const res = await httpPost(`http://127.0.0.1:${apiPort}/getDbHistory`, { date: '2026-01-01' })
-      assert(res.status === 200 || res.status === 500, `状态码: ${res.status}`)
-    } catch (e) {
-      skip('数据库未初始化')
-    }
+    const res = await httpPost(`http://127.0.0.1:${apiPort}/getDbHistory`, { date: '2026-01-01' })
+    assert(res.status === 200 && res.data.code === 0 && res.data.data.length === 0, '应从空数据库返回零条历史记录')
   }),
 
   test('WebSocket 客户端连接', async () => {
@@ -443,16 +441,21 @@ const serverTests = [
 // --- 5. 前端文件引用检查 ---
 const frontendTests = [
   test('前端 import 路径完整性检查（无 copy 引用）', () => {
-    const { execSync } = require('child_process')
-    const result = execSync(
-      'grep -rn "copy" client/src/ --include="*.js" | grep -i "import\\|require" || echo "CLEAN"',
-      { cwd: path.join(__dirname, '..'), encoding: 'utf-8' }
-    )
-    assert(result.trim() === 'CLEAN', `仍有 copy 文件引用:\n${result}`)
+    const root = path.join(__dirname, '..')
+    const source = path.join(root, 'client', 'src')
+    const importPath = /\b(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)['"]([^'"\r\n]+)['"]/g
+    const references = []
+    for (const file of fs.readdirSync(source, { recursive: true, withFileTypes: true })) {
+      if (!file.isFile() || !file.name.endsWith('.js')) continue
+      const filePath = path.join(file.parentPath || file.path, file.name)
+      for (const [, specifier] of fs.readFileSync(filePath, 'utf-8').matchAll(importPath)) {
+        if (/copy/i.test(specifier)) references.push(`${path.relative(root, filePath)}: ${specifier}`)
+      }
+    }
+    assert(references.length === 0, `仍有 copy 文件引用:\n${references.join('\n')}`)
   }),
 
   test('前端 disposeThree.js 被所有 Three.js 组件引用', () => {
-    const { execSync } = require('child_process')
     const threeDir = path.join(__dirname, '..', 'client/src/components/three')
     const files = fs.readdirSync(threeDir).filter(f => f.endsWith('.js') && f !== 'NumThres.js')
     
@@ -505,19 +508,24 @@ async function main() {
     ...frontendTests,
   ]
 
-  const failures = await runTests(allTests)
-
-  // 清理
-  if (testServer) {
-    testServer.close()
+  try {
+    process.exitCode = (await runTests(allTests)) > 0 ? 1 : 0
+  } finally {
+    if (testWsServer) {
+      for (const client of testWsServer.clients) client.terminate()
+      await closeServer(testWsServer)
+    }
+    await Promise.all([testServer, testWsHttpServer].filter(server => server?.listening).map(closeServer))
+    if (testDbDir) {
+      const { state } = require('../server/state')
+      const { closeDb } = require('../util/db')
+      await Promise.all([...new Set([initialTestDb, state.currentDb])].map(closeDb))
+      fs.rmSync(testDbDir, { recursive: true })
+    }
   }
-  // 清理测试数据库
-  try { fs.rmSync(testDbDir, { recursive: true, force: true }) } catch {}
-
-  process.exit(failures > 0 ? 1 : 0)
 }
 
 main().catch(e => {
   console.error('测试运行失败:', e)
-  process.exit(1)
+  process.exitCode = 1
 })

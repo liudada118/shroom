@@ -1,37 +1,26 @@
-import { computeScale, master } from './pressureMetrics.js'
-
 const VISUAL_SETTING_MAP_KEY = 'visualSettingValueBySystemV1'
 const LEGACY_SETTING_KEY = 'setValueData'
 const VISUAL_DEFAULT_VERSION_KEY = 'visualDefaultVersion'
-const PREVIOUS_PRESSURE_COLOR_VERSION = '2026-07-20-pressure-color-range-v1'
-const VISUAL_DEFAULT_VERSION = '2026-07-20-rendered-metric-auto-color-v2'
+const PREVIOUS_PRESSURE_SETTINGS_VERSION = '2026-11-18-calibration-pressure-n-cm2-v3'
+const VISUAL_DEFAULT_VERSION = '2026-11-19-calibration-pressure-n-cm2-v4'
 const DEFAULT_SYSTEM_KEY = 'default'
-export const VISUAL_COLOR_SETTING_MIN = 0.01
+export const VISUAL_COLOR_SETTING_MIN = 0.001
 export const VISUAL_COLOR_SETTING_MAX = 60
-export const VISUAL_COLOR_SETTING_STEP = 0.01
-export const VISUAL_COLOR_SETTING_DEFAULT = 5
-const VISUAL_SETTING_DEFAULTS = { gauss: 2, color: VISUAL_COLOR_SETTING_DEFAULT, filter: 30, height: 80, autoColor: 1 }
-const LEGACY_DEFAULT_COLORS = new Set([200, 255, 355, 495])
-const LEGACY_DEFAULT_VALUES = {
-  gauss: new Set([1, 2, 2.6, 3]),
-  color: new Set([50, 120, 180, ...LEGACY_DEFAULT_COLORS]),
-  filter: new Set([0, 1, 6]),
-  height: new Set([1, 2.02, 3.36, 10, 150]),
-  autoColor: new Set([0]),
-}
-const SETTING_KEYS = ['gauss', 'color', 'filter', 'height', 'coherent', 'autoColor']
+export const VISUAL_COLOR_SETTING_STEP = 0.001
+export const VISUAL_COLOR_SETTING_DEFAULT = 1
+export const VISUAL_PRESSURE_DEFAULTS = Object.freeze({
+  gauss: 2, color: VISUAL_COLOR_SETTING_DEFAULT, filter: 0, height: 80, autoColor: 1,
+})
+const SETTING_KEYS = ['gauss', 'filter', 'height', 'autoColor']
 export const DEFAULT_HEIGHT_SETTING_MAX = 2000
-export const DEFAULT_FILTER_SETTING_MAX = 200
+export const DEFAULT_FILTER_SETTING_MAX = 60
 
 export function normalizeVisualSettingMax(maxValue = {}) {
   const heightMax = Number(maxValue?.height)
-  const filterMax = Number(maxValue?.filter)
   return {
     ...maxValue,
     color: VISUAL_COLOR_SETTING_MAX,
-    filter: Number.isFinite(filterMax)
-      ? Math.max(filterMax, DEFAULT_FILTER_SETTING_MAX)
-      : DEFAULT_FILTER_SETTING_MAX,
+    filter: DEFAULT_FILTER_SETTING_MAX,
     height: Number.isFinite(heightMax)
       ? Math.max(heightMax, DEFAULT_HEIGHT_SETTING_MAX)
       : DEFAULT_HEIGHT_SETTING_MAX,
@@ -45,7 +34,7 @@ export function normalizeVisualColorSetting(value, fallback = VISUAL_COLOR_SETTI
     ? numeric
     : (Number.isFinite(fallbackValue) ? fallbackValue : VISUAL_COLOR_SETTING_DEFAULT)
   const clamped = Math.max(VISUAL_COLOR_SETTING_MIN, Math.min(VISUAL_COLOR_SETTING_MAX, resolved))
-  return Number((Math.round(clamped / VISUAL_COLOR_SETTING_STEP) * VISUAL_COLOR_SETTING_STEP).toFixed(2))
+  return Number((Math.round(clamped / VISUAL_COLOR_SETTING_STEP) * VISUAL_COLOR_SETTING_STEP).toFixed(3))
 }
 
 function safeParse(value, fallback) {
@@ -61,6 +50,7 @@ function normalizeSettingValue(value = {}, fallback = {}, maxValue = {}) {
   const result = {
     ...fallback,
   }
+  delete result.coherent
   const legacyColor = Number(value.color ?? value.color3D ?? value.color2D ?? fallback.color)
   if (Number.isFinite(legacyColor)) result.color = normalizeVisualColorSetting(legacyColor)
 
@@ -68,68 +58,40 @@ function normalizeSettingValue(value = {}, fallback = {}, maxValue = {}) {
     const raw = Number(value[key])
     if (!Number.isFinite(raw)) return
 
-    if (key === 'color') {
-      result[key] = normalizeVisualColorSetting(raw)
-      return
-    }
-
     const max = Number(normalizedMax?.[key])
     result[key] = Number.isFinite(max) ? Math.min(raw, max) : raw
+    if (key === 'filter') result[key] = Math.max(0, result[key])
   })
 
   return result
 }
 
-function isLegacyDefaultSetting(key, value) {
-  const legacySet = LEGACY_DEFAULT_VALUES[key]
-  const numberValue = Number(value)
-  return legacySet && Number.isFinite(numberValue) && legacySet.has(numberValue)
+function isLegacyResetPreset(value) {
+  return Number(value?.color) === 5 && Number(value?.filter) === 30
+    && Number(value?.gauss) === 2 && Number(value?.height) === 80 && Number(value?.autoColor) === 1
 }
 
-function convertLegacyAdcColorSetting(value) {
-  const adc = Number(value)
-  if (!Number.isFinite(adc) || adc <= 0) return VISUAL_COLOR_SETTING_MIN
-  const basePressure = master(adc, 'seat')
-  if (!Number.isFinite(basePressure)) return VISUAL_COLOR_SETTING_DEFAULT
-  return normalizeVisualColorSetting(basePressure * computeScale(adc))
+export function normalizeVisualSettingDefaults(value = {}, maxValue = {}) {
+  return normalizeSettingValue(
+    isLegacyResetPreset(value) ? VISUAL_PRESSURE_DEFAULTS : (value ?? {}),
+    VISUAL_PRESSURE_DEFAULTS,
+    maxValue,
+  )
 }
 
-function migrateColorSetting(value, previousVersion) {
-  const numeric = Number(value)
-  if (!Number.isFinite(numeric)) return value
-
-  if (previousVersion === PREVIOUS_PRESSURE_COLOR_VERSION) {
-    return numeric === VISUAL_COLOR_SETTING_MAX
-      ? VISUAL_COLOR_SETTING_DEFAULT
-      : normalizeVisualColorSetting(numeric)
-  }
-
-  if (isLegacyDefaultSetting('color', numeric)) {
-    return VISUAL_COLOR_SETTING_DEFAULT
-  }
-  return convertLegacyAdcColorSetting(numeric)
-}
-
-function migrateVisualDefaultValue(value, previousVersion) {
+function migrateVisualDefaultValue(value, resetUnits) {
   if (!value || typeof value !== 'object') return value
-  let changed = false
   const nextValue = { ...value }
-  Object.entries(VISUAL_SETTING_DEFAULTS).forEach(([key, defaultValue]) => {
-    if (key === 'color') return
-    if (!isLegacyDefaultSetting(key, nextValue[key])) return
-    nextValue[key] = defaultValue
-    changed = true
-  })
-
-  const sourceColor = nextValue.color ?? nextValue.color3D ?? nextValue.color2D
-  const migratedColor = migrateColorSetting(sourceColor, previousVersion)
-  if (Number.isFinite(Number(migratedColor)) && Number(migratedColor) !== Number(sourceColor)) {
-    nextValue.color = migratedColor
-    delete nextValue.color3D
-    delete nextValue.color2D
-    changed = true
+  // Earlier ADC/kPa settings need new units. A previously restored preset
+  // can also contain the old ADC filter even after the units had migrated.
+  if (resetUnits || isLegacyResetPreset(nextValue)) {
+    nextValue.color = VISUAL_PRESSURE_DEFAULTS.color
+    nextValue.filter = VISUAL_PRESSURE_DEFAULTS.filter
   }
-  return changed ? nextValue : value
+  delete nextValue.coherent
+  delete nextValue.color3D
+  delete nextValue.color2D
+  return nextValue
 }
 
 function migrateVisualDefaultMap() {
@@ -139,11 +101,12 @@ function migrateVisualDefaultMap() {
     return map
   }
 
+  const resetUnits = previousVersion !== PREVIOUS_PRESSURE_SETTINGS_VERSION
   let changed = false
   const nextMap = { ...map }
   Object.keys(nextMap).forEach((key) => {
     if (!nextMap[key] || typeof nextMap[key] !== 'object') return
-    const migratedValue = migrateVisualDefaultValue(nextMap[key], previousVersion)
+    const migratedValue = migrateVisualDefaultValue(nextMap[key], resetUnits)
     if (migratedValue === nextMap[key]) return
     nextMap[key] = migratedValue
     changed = true
@@ -151,7 +114,7 @@ function migrateVisualDefaultMap() {
 
   const legacyValue = safeParse(localStorage.getItem(LEGACY_SETTING_KEY), null)
   if (legacyValue && typeof legacyValue === 'object') {
-    const migratedLegacyValue = migrateVisualDefaultValue(legacyValue, previousVersion)
+    const migratedLegacyValue = migrateVisualDefaultValue(legacyValue, resetUnits)
     if (migratedLegacyValue !== legacyValue) {
       localStorage.setItem(LEGACY_SETTING_KEY, JSON.stringify(migratedLegacyValue))
     }
@@ -188,13 +151,14 @@ export function saveVisualSettingValue(system, value) {
   if (typeof localStorage === 'undefined') return
 
   const normalizedSystem = system || DEFAULT_SYSTEM_KEY
-  const map = safeParse(localStorage.getItem(VISUAL_SETTING_MAP_KEY), {})
+  const map = migrateVisualDefaultMap()
   const nextValue = { ...(value || {}) }
   if (Object.prototype.hasOwnProperty.call(nextValue, 'color')) {
     nextValue.color = normalizeVisualColorSetting(nextValue.color)
   }
   delete nextValue.color3D
   delete nextValue.color2D
+  delete nextValue.coherent
   map[normalizedSystem] = nextValue
   map[DEFAULT_SYSTEM_KEY] = nextValue
   localStorage.setItem(VISUAL_SETTING_MAP_KEY, JSON.stringify(map))

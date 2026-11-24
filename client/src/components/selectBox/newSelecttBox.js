@@ -1,7 +1,7 @@
 import React from 'react';
 import { message } from 'antd';
 import i18n from 'i18next';
-import { getDisplayType, getSysType } from '../../store/equipStore';
+import { getDisplayType, getSysType, useEquipStore } from '../../store/equipStore';
 import { systemPointConfig } from '../../util/constant';
 import { isMoreMatrix } from '../../assets/util/util';
 import { calMatrixToSelect, matrixRectToSelectRect, snapPixelRangeToMatrixRect } from '../../assets/util/selectMatrix';
@@ -128,7 +128,11 @@ export class BrushManager {
             if (matrixType) configKey = `${systemType}-${matrixType}`;
         }
 
-        const matrixConfig = systemPointConfig[configKey];
+        const staticConfig = systemPointConfig[configKey];
+        const { metricDimensions, endiBackOutline } = useEquipStore.getState();
+        const matrixConfig = staticConfig && configKey === 'endi-back' && metricDimensions?.back
+            ? { ...staticConfig, ...metricDimensions.back }
+            : staticConfig;
         if (!matrixConfig) {
             return {
                 canvasRect: rect,
@@ -157,6 +161,7 @@ export class BrushManager {
             },
             matrixKey: configKey,
             matrixConfig,
+            endiBackOutline,
             systemType,
             displayType,
         };
@@ -209,7 +214,7 @@ export class BrushManager {
         const { xStart, xEnd, yStart, yEnd, width, height } = matrixRect;
         for (let y = yStart; y < yEnd; y += 1) {
             for (let x = xStart; x < xEnd; x += 1) {
-                if (!isEndiBackVisibleCell(y, x, width, height)) {
+                if (!(context.endiBackOutline?.[y * width + x] ?? isEndiBackVisibleCell(y, x, width, height))) {
                     return false;
                 }
             }

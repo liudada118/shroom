@@ -7,20 +7,24 @@ import { pageContext } from '../../page/test/Test'
 import { useEquipStore } from '../../store/equipStore'
 import { ExportDialog, ExportProgressDialog } from '../../ui'
 import { localAddress } from '../../util/constant'
-import { getRawAdcValues, getPhysicalFrameSummary, summarizeAdcValues } from './adcMetrics'
+import { getRawAdcValues, summarizeAdcValues } from './adcMetrics'
+import { getCalibratedSurfaceMetrics } from '../../util/calibratedSurfaceMetrics'
+import { getFullAlgorithmSummary } from '../../util/fullAlgorithmMetrics'
+import { PRESSURE_VISUALIZATION_UNIT } from '../../util/pressureVisualization'
 import ContrastHeatmap from './ContrastHeatmap'
 import { useTranslation } from 'react-i18next'
 import './contrast.scss'
 
-const METRIC_KEYS = ['press', 'area', 'aver']
+const METRIC_KEYS = ['aver', 'max', 'press', 'area', 'points', 'center']
 const CONTRAST_PLAYBACK_SPEEDS = [0.5, 1, 2, 4]
 const BASE_PLAYBACK_INTERVAL_MS = 120
 
 const CONTRAST_COPY = {
     zh: {
         metrics: {
-            aver: '压强 P (kPa)',
-            press: '总力 F (N)',
+            aver: `平均压强 (${PRESSURE_VISUALIZATION_UNIT})`,
+            max: `最大压强 (${PRESSURE_VISUALIZATION_UNIT})`,
+            press: '压力总和 (N)',
             area: '受压面积(cm²)',
             points: '有效点数',
             center: '压力重心',
@@ -102,14 +106,17 @@ const CONTRAST_COPY = {
         pressureChart: '压力变化曲线',
         areaChart: '面积变化曲线',
         metric: '指标',
+        summaryTitle: '数据汇总对比',
+        summaryScope: '按 A、B 当前帧的标定结果统计整面指标',
         rate: '变化率',
         timeA: 'A 时间',
         timeB: 'B 时间',
     },
     en: {
         metrics: {
-            aver: 'Pressure P (kPa)',
-            press: 'Total force F (N)',
+            aver: `Average Pressure (${PRESSURE_VISUALIZATION_UNIT})`,
+            max: `Maximum Pressure (${PRESSURE_VISUALIZATION_UNIT})`,
+            press: 'Total Force (N)',
             area: 'Contact Area(cm²)',
             points: 'Valid Points',
             center: 'Pressure Center',
@@ -191,6 +198,8 @@ const CONTRAST_COPY = {
         pressureChart: 'Pressure Curve',
         areaChart: 'Area Curve',
         metric: 'Metric',
+        summaryTitle: 'Comparison Summary',
+        summaryScope: 'Whole-surface metrics from the current calibrated frames A and B',
         rate: 'Rate',
         timeA: 'A Time',
         timeB: 'B Time',
@@ -269,73 +278,34 @@ function getRegionArr(arr = [], width, matrixRect) {
     return result
 }
 
-function getDisplayNumber(value) {
-    if (!Number.isFinite(value)) return NaN
-    const digits = Math.abs(value) >= 100 ? 0 : 1
-    return Number(value.toFixed(digits))
-}
-
-function calcDisplayDiff(a, b) {
-    const displayA = getDisplayNumber(a)
-    const displayB = getDisplayNumber(b)
-    return Number.isFinite(displayA) && Number.isFinite(displayB) ? displayB - displayA : 'N/A'
-}
-
-function projectCenterToMatrix(center, matrixRect, matrixWidth, matrixHeight) {
-    const cx = Number(center?.x)
-    const cy = Number(center?.y)
-    const xStart = Number(matrixRect?.xStart)
-    const yStart = Number(matrixRect?.yStart)
-    const xEnd = Number(matrixRect?.xEnd)
-    const yEnd = Number(matrixRect?.yEnd)
-    if (![cx, cy, xStart, yStart, xEnd, yEnd, matrixWidth, matrixHeight].every(Number.isFinite)) {
-        return center
-    }
-    const boxWidth = Math.max(1, xEnd - xStart)
-    const boxHeight = Math.max(1, yEnd - yStart)
-    const globalX = matrixWidth > 1 ? (xStart + cx * (boxWidth - 1)) / (matrixWidth - 1) : 0.5
-    const globalY = matrixHeight > 1 ? (yStart + cy * (boxHeight - 1)) / (matrixHeight - 1) : 0.5
-    return {
-        x: Math.max(0, Math.min(1, globalX)).toFixed(2),
-        y: Math.max(0, Math.min(1, globalY)).toFixed(2),
-    }
+function metricDifference(a, b) {
+    return Number.isFinite(a) && Number.isFinite(b) ? b - a : null
 }
 
 function formatCenter(center) {
-    if (!center || typeof center !== 'object') return 'N/A'
-    return `${center.x}, ${center.y}`
+    if (!center) return 'N/A'
+    return `${center.x.toFixed(2)}, ${center.y.toFixed(2)}`
 }
 
-function calcSafeCentroidRatio(arr = [], width = 1, height = 1) {
-    return summarizeAdcValues(arr, width, height).center
-}
-
-function getFrameMetricValues(data = {}) {
-    return getRawAdcValues(data)
-}
-
-function calcMetrics(arr = [], width = 1, height = 1, matrixRect = null, matrixKey = '', metricMode = 'adc', frameItem = null) {
-    const adc = summarizeAdcValues(arr, width, height)
-    const physical = getPhysicalFrameSummary(frameItem || {})
-    const center = adc.center
-    const matrixCenter = matrixRect
-        ? projectCenterToMatrix(center, matrixRect, Number(matrixRect.width) || width, Number(matrixRect.height) || height)
-        : center
+function calcMetrics(frameItem, width, height, matrixRect) {
+    const frameWidth = Number(frameItem.matrixMeta?.width || frameItem.width || width)
+    const frameHeight = Number(frameItem.matrixMeta?.height || frameItem.height || height)
+    const surface = getCalibratedSurfaceMetrics(frameItem, frameWidth, frameHeight, matrixRect)
     return {
-        press: physical.forceN,
-        area: physical.areaCm2,
-        aver: physical.pressureKPa,
-        adcSum: adc.sum,
-        adcMax: adc.max,
-        adcAverage: adc.average,
-        points: adc.points,
-        center: center ? formatCenter(matrixCenter) : 'N/A',
+        press: surface.forceN,
+        area: surface.areaCm2,
+        aver: surface.averagePressure,
+        max: surface.maxPressure,
+        points: surface.activePointCount,
+        center: formatCenter(surface.center),
     }
 }
 
-function formatValue(value) {
+function formatValue(value, key) {
     if (typeof value === 'string') return value
     if (!Number.isFinite(value)) return 'N/A'
+    if (key === 'aver' || key === 'max') return value.toFixed(3)
+    if (key === 'points') return value.toFixed(0)
     return Math.abs(value) >= 100 ? value.toFixed(0) : value.toFixed(1)
 }
 
@@ -417,11 +387,6 @@ function getClampedFrameIndex(length, index) {
     return Math.max(0, Math.min(length - 1, value))
 }
 
-function getMetricValue(metrics, key) {
-    const value = metrics?.[key]
-    return typeof value === 'string' ? value : (Number.isFinite(value) ? value : '')
-}
-
 function formatDirection(direction, copy = CONTRAST_COPY.zh) {
     if (!direction) return copy.notRecorded
     const rotateDegree = Number(direction.rotateDegree ?? direction.rotate_degree) || 0
@@ -463,16 +428,11 @@ function buildSingleSeries(values = []) {
     }))
 }
 
-function buildMetricSeriesFromFrames(frames = [], matrixKey, metricKey, matrixRect = null, metricMode = 'adc') {
+function buildMetricSeriesFromFrames(frames = [], matrixKey, metricKey) {
     if (!Array.isArray(frames) || !matrixKey) return []
     return frames.map((frame) => {
-        const data = frame?.[matrixKey] || {}
-        const width = data.matrixMeta?.width || data.width || 1
-        const height = data.matrixMeta?.height || data.height || Math.max(1, Math.ceil((data.arr || []).length / width))
-        const source = getRegionArr(getFrameMetricValues(data, metricMode), width, matrixRect)
-        const metricWidth = matrixRect ? Math.max(1, matrixRect.xEnd - matrixRect.xStart) : width
-        const metricHeight = matrixRect ? Math.max(1, matrixRect.yEnd - matrixRect.yStart) : height
-        return calcMetrics(source, metricWidth, metricHeight, matrixRect, matrixKey, metricMode, data)[metricKey]
+        const full = getFullAlgorithmSummary(frame?.[matrixKey]?.algorithmMetrics)
+        return full?.[metricKey] ?? null
     })
 }
 
@@ -586,7 +546,6 @@ export default function NumThresContrast() {
     const { i18n } = useTranslation()
     const isEnglish = String(i18n.language || localStorage.getItem('language') || '').toLowerCase().startsWith('en')
     const copy = CONTRAST_COPY[isEnglish ? 'en' : 'zh']
-    const pressureMetricMode = 'adc'
     const metrics = useMemo(() => METRIC_KEYS.map((key) => ({ key, label: copy.metrics[key] })), [copy])
     const pageInfo = useContext(pageContext)
     const contrast = useEquipStore(s => s.contrast, shallow)
@@ -677,24 +636,20 @@ export default function NumThresContrast() {
     const rightData = rightFrame?.[activeKey] || {}
     const width = leftData.matrixMeta?.width || rightData.matrixMeta?.width || leftData.width || rightData.width || 32
     const height = leftData.matrixMeta?.height || rightData.matrixMeta?.height || leftData.height || rightData.height || 32
-    const leftDisplayArr = useMemo(() => getFrameMetricValues(leftData, pressureMetricMode), [leftData, pressureMetricMode])
-    const rightDisplayArr = useMemo(() => getFrameMetricValues(rightData, pressureMetricMode), [rightData, pressureMetricMode])
+    const leftDisplayArr = useMemo(() => getRawAdcValues(leftData), [leftData])
+    const rightDisplayArr = useMemo(() => getRawAdcValues(rightData), [rightData])
     const diffArr = useMemo(() => buildDiffArr(leftDisplayArr, rightDisplayArr), [leftDisplayArr, rightDisplayArr])
     const metricColorMax = 255
 
     const activeSelect = null
 
     const metricRows = useMemo(() => {
-        const sourceA = getRegionArr(leftDisplayArr, width, activeSelect)
-        const sourceB = getRegionArr(rightDisplayArr, width, activeSelect)
-        const metricWidth = activeSelect ? Math.max(1, activeSelect.xEnd - activeSelect.xStart) : width
-        const metricHeight = activeSelect ? Math.max(1, activeSelect.yEnd - activeSelect.yStart) : height
-        const metricA = calcMetrics(sourceA, metricWidth, metricHeight, activeSelect, activeKey, pressureMetricMode, leftData)
-        const metricB = calcMetrics(sourceB, metricWidth, metricHeight, activeSelect, activeKey, pressureMetricMode, rightData)
+        const metricA = calcMetrics(leftData, width, height, activeSelect)
+        const metricB = calcMetrics(rightData, width, height, activeSelect)
         return metrics.map((item) => {
             const a = metricA[item.key]
             const b = metricB[item.key]
-            const diff = typeof a === 'number' && typeof b === 'number' ? calcDisplayDiff(a, b) : 'N/A'
+            const diff = metricDifference(a, b)
             return {
                 ...item,
                 a,
@@ -703,14 +658,14 @@ export default function NumThresContrast() {
                 rate: typeof a === 'number' && typeof b === 'number' ? formatRate(a, b) : 'N/A',
             }
         })
-    }, [leftDisplayArr, rightDisplayArr, leftData, rightData, width, height, activeSelect, activeKey, metrics, pressureMetricMode])
+    }, [leftData, rightData, width, height, activeSelect, metrics])
 
     const conclusion = useMemo(() => {
         const pressRow = metricRows.find((row) => row.key === 'press')
         const areaRow = metricRows.find((row) => row.key === 'area')
         const maxAbsDiff = diffArr.reduce((max, value) => Math.max(max, Math.abs(Number(value) || 0)), 0)
-        const pressDiff = Number(pressRow?.diff)
-        const areaDiff = Number(areaRow?.diff)
+        const pressDiff = pressRow?.diff
+        const areaDiff = areaRow?.diff
         const pressText = Number.isFinite(pressDiff)
             ? fillTemplate(
                 copy.pressConclusion || copy.pressureConclusion,
@@ -745,10 +700,10 @@ export default function NumThresContrast() {
         ? Math.max(0, Math.min(rightFrameCount - 1, timeIndexB))
         : getClampedFrameIndex(rightFrameCount, playbackIndexB)
 
-    const leftPressureValues = useMemo(() => buildMetricSeriesFromFrames(contrast?.left?.frames, activeKey, 'press', activeSelect, pressureMetricMode), [contrast, activeKey, activeSelect, pressureMetricMode])
-    const rightPressureValues = useMemo(() => buildMetricSeriesFromFrames(contrast?.right?.frames, activeKey, 'press', activeSelect, pressureMetricMode), [contrast, activeKey, activeSelect, pressureMetricMode])
-    const leftAreaValues = useMemo(() => buildMetricSeriesFromFrames(contrast?.left?.frames, activeKey, 'area', activeSelect), [contrast, activeKey, activeSelect])
-    const rightAreaValues = useMemo(() => buildMetricSeriesFromFrames(contrast?.right?.frames, activeKey, 'area', activeSelect), [contrast, activeKey, activeSelect])
+    const leftPressureValues = useMemo(() => buildMetricSeriesFromFrames(contrast?.left?.frames, activeKey, 'forceN'), [contrast, activeKey])
+    const rightPressureValues = useMemo(() => buildMetricSeriesFromFrames(contrast?.right?.frames, activeKey, 'forceN'), [contrast, activeKey])
+    const leftAreaValues = useMemo(() => buildMetricSeriesFromFrames(contrast?.left?.frames, activeKey, 'areaCm2'), [contrast, activeKey])
+    const rightAreaValues = useMemo(() => buildMetricSeriesFromFrames(contrast?.right?.frames, activeKey, 'areaCm2'), [contrast, activeKey])
 
     const pressSeries = useMemo(() => (
         isTimePointMode
@@ -821,95 +776,63 @@ export default function NumThresContrast() {
     }
 
     const buildContrastExportPayload = () => {
-        const buildExportMetricValues = (metricA, metricB) => ({
-            matrix_unit: 'ADC',
-            physical_scope: 'full_sensor',
-            a_total_force_n: getMetricValue(metricA, 'press'),
-            b_total_force_n: getMetricValue(metricB, 'press'),
-            diff_total_force_n: calcDisplayDiff(metricA.press, metricB.press),
-            a_pressure_kpa: getMetricValue(metricA, 'aver'),
-            b_pressure_kpa: getMetricValue(metricB, 'aver'),
-            diff_pressure_kpa: calcDisplayDiff(metricA.aver, metricB.aver),
-            a_adc_total: getMetricValue(metricA, 'adcSum'),
-            b_adc_total: getMetricValue(metricB, 'adcSum'),
-            a_adc_max: getMetricValue(metricA, 'adcMax'),
-            b_adc_max: getMetricValue(metricB, 'adcMax'),
-        })
         const leftFrames = contrast?.left?.frames || []
         const rightFrames = contrast?.right?.frames || []
         const count = Math.max(leftFrames.length, rightFrames.length)
-        if (!count || !activeKey) {
-            return null
-        }
-        if (isTimePointMode) {
-            const leftFrameItem = getFrameByIndex(leftFrames, leftIndex)?.[activeKey] || {}
-            const rightFrameItem = getFrameByIndex(rightFrames, rightIndex)?.[activeKey] || {}
-            const rowWidth = leftFrameItem.matrixMeta?.width || rightFrameItem.matrixMeta?.width || leftFrameItem.width || rightFrameItem.width || width
-            const leftSource = getRegionArr(getFrameMetricValues(leftFrameItem, pressureMetricMode), rowWidth, activeSelect)
-            const rightSource = getRegionArr(getFrameMetricValues(rightFrameItem, pressureMetricMode), rowWidth, activeSelect)
-            const metricWidth = activeSelect ? Math.max(1, activeSelect.xEnd - activeSelect.xStart) : rowWidth
-            const rowHeight = leftFrameItem.matrixMeta?.height || rightFrameItem.matrixMeta?.height || leftFrameItem.height || rightFrameItem.height || Math.max(1, Math.ceil(Math.max(leftSource.length, rightSource.length) / metricWidth))
-            const metricHeight = activeSelect ? Math.max(1, activeSelect.yEnd - activeSelect.yStart) : rowHeight
-            const metricA = calcMetrics(leftSource, metricWidth, metricHeight, activeSelect, activeKey, pressureMetricMode, leftFrameItem)
-            const metricB = calcMetrics(rightSource, metricWidth, metricHeight, activeSelect, activeKey, pressureMetricMode, rightFrameItem)
-            const maxAbsDiff = buildDiffArr(leftSource, rightSource).reduce((max, value) => Math.max(max, Math.abs(Number(value) || 0)), 0)
-            const rows = [{
-                frame_index: 0,
-                progress: '',
-                object: getPublicContrastKey(activeKey),
-                scope: activeSelect ? 'selection' : 'full',
-                selection: activeSelect ? `${activeSelect.xStart}-${activeSelect.xEnd},${activeSelect.yStart}-${activeSelect.yEnd}` : '',
-                left_index: leftIndex,
-                right_index: rightIndex,
-                ...buildExportMetricValues(metricA, metricB),
-                a_contact_area: getMetricValue(metricA, 'area'),
-                b_contact_area: getMetricValue(metricB, 'area'),
-                diff_contact_area: calcDisplayDiff(metricA.area, metricB.area),
-                a_center: getMetricValue(metricA, 'center'),
-                b_center: getMetricValue(metricB, 'center'),
-                max_abs_point_diff: maxAbsDiff,
-            }]
-            const headers = Object.keys(rows[0])
-            const fileBaseName = `contrast_time_${getPublicContrastKey(activeKey)}_${dayjs().format('YYYYMMDD_HHmmss')}`
-            return { rows, headers, fileBaseName }
-        }
+        if (!count || !activeKey) return null
 
-        const rows = Array.from({ length: count }, (_, index) => {
+        const rows = Array.from({ length: isTimePointMode ? 1 : count }, (_, index) => {
             const rowProgress = count > 1 ? (index / (count - 1)) * 100 : 0
-            const leftFrameIndex = getClampedFrameIndex(leftFrames.length, index)
-            const rightFrameIndex = getClampedFrameIndex(rightFrames.length, index)
+            const leftFrameIndex = isTimePointMode ? leftIndex : getClampedFrameIndex(leftFrames.length, index)
+            const rightFrameIndex = isTimePointMode ? rightIndex : getClampedFrameIndex(rightFrames.length, index)
             const leftFrameItem = getFrameByIndex(leftFrames, leftFrameIndex)?.[activeKey] || {}
             const rightFrameItem = getFrameByIndex(rightFrames, rightFrameIndex)?.[activeKey] || {}
-            const rowWidth = leftFrameItem.matrixMeta?.width || rightFrameItem.matrixMeta?.width || leftFrameItem.width || rightFrameItem.width || width
-            const leftSource = getRegionArr(getFrameMetricValues(leftFrameItem, pressureMetricMode), rowWidth, activeSelect)
-            const rightSource = getRegionArr(getFrameMetricValues(rightFrameItem, pressureMetricMode), rowWidth, activeSelect)
-            const metricWidth = activeSelect ? Math.max(1, activeSelect.xEnd - activeSelect.xStart) : rowWidth
-            const rowHeight = leftFrameItem.matrixMeta?.height || rightFrameItem.matrixMeta?.height || leftFrameItem.height || rightFrameItem.height || Math.max(1, Math.ceil(Math.max(leftSource.length, rightSource.length) / metricWidth))
-            const metricHeight = activeSelect ? Math.max(1, activeSelect.yEnd - activeSelect.yStart) : rowHeight
-            const metricA = calcMetrics(leftSource, metricWidth, metricHeight, activeSelect, activeKey, pressureMetricMode, leftFrameItem)
-            const metricB = calcMetrics(rightSource, metricWidth, metricHeight, activeSelect, activeKey, pressureMetricMode, rightFrameItem)
-            const maxAbsDiff = buildDiffArr(leftSource, rightSource).reduce((max, value) => Math.max(max, Math.abs(Number(value) || 0)), 0)
+            const metricA = calcMetrics(leftFrameItem, width, height, activeSelect)
+            const metricB = calcMetrics(rightFrameItem, width, height, activeSelect)
+            const leftSource = getRegionArr(getRawAdcValues(leftFrameItem), width, activeSelect)
+            const rightSource = getRegionArr(getRawAdcValues(rightFrameItem), width, activeSelect)
+            const adcA = summarizeAdcValues(leftSource, width, height)
+            const adcB = summarizeAdcValues(rightSource, width, height)
+            const differences = buildDiffArr(leftSource, rightSource).filter(Number.isFinite)
 
             return {
                 frame_index: index,
-                progress: rowProgress.toFixed(2),
+                progress: isTimePointMode ? '' : rowProgress.toFixed(2),
                 object: getPublicContrastKey(activeKey),
                 scope: activeSelect ? 'selection' : 'full',
                 selection: activeSelect ? `${activeSelect.xStart}-${activeSelect.xEnd},${activeSelect.yStart}-${activeSelect.yEnd}` : '',
                 left_index: leftFrameIndex,
                 right_index: rightFrameIndex,
-                ...buildExportMetricValues(metricA, metricB),
-                a_contact_area: getMetricValue(metricA, 'area'),
-                b_contact_area: getMetricValue(metricB, 'area'),
-                diff_contact_area: calcDisplayDiff(metricA.area, metricB.area),
-                a_center: getMetricValue(metricA, 'center'),
-                b_center: getMetricValue(metricB, 'center'),
-                max_abs_point_diff: maxAbsDiff,
+                matrix_unit: 'ADC',
+                pressure_unit: PRESSURE_VISUALIZATION_UNIT,
+                physical_scope: activeSelect ? 'selection' : 'full_sensor',
+                a_avg_pressure_n_cm2: metricA.aver,
+                b_avg_pressure_n_cm2: metricB.aver,
+                diff_avg_pressure_n_cm2: metricDifference(metricA.aver, metricB.aver),
+                a_max_pressure_n_cm2: metricA.max,
+                b_max_pressure_n_cm2: metricB.max,
+                diff_max_pressure_n_cm2: metricDifference(metricA.max, metricB.max),
+                a_total_force_n: metricA.press,
+                b_total_force_n: metricB.press,
+                diff_total_force_n: metricDifference(metricA.press, metricB.press),
+                a_contact_area: metricA.area,
+                b_contact_area: metricB.area,
+                diff_contact_area: metricDifference(metricA.area, metricB.area),
+                a_valid_points: metricA.points,
+                b_valid_points: metricB.points,
+                diff_valid_points: metricDifference(metricA.points, metricB.points),
+                a_center: metricA.center === 'N/A' ? null : metricA.center,
+                b_center: metricB.center === 'N/A' ? null : metricB.center,
+                a_adc_total: adcA.sum,
+                b_adc_total: adcB.sum,
+                a_adc_max: adcA.max,
+                b_adc_max: adcB.max,
+                max_abs_point_diff: differences.length ? Math.max(...differences.map(Math.abs)) : null,
             }
         })
 
         const headers = Object.keys(rows[0])
-        const fileBaseName = `contrast_${getPublicContrastKey(activeKey)}_${dayjs().format('YYYYMMDD_HHmmss')}`
+        const fileBaseName = `contrast_${isTimePointMode ? 'time_' : ''}${getPublicContrastKey(activeKey)}_${dayjs().format('YYYYMMDD_HHmmss')}`
         return { rows, headers, fileBaseName }
     }
 
@@ -1297,8 +1220,8 @@ export default function NumThresContrast() {
 
             <div className="contrastMetricTable">
                 <div className="metricTableTitle">
-                    数据汇总对比
-                    <span>当前帧完整传感面的 F / A / P；框选仅改变 ADC 显示范围</span>
+                    {copy.summaryTitle}
+                    <span>{copy.summaryScope}</span>
                 </div>
                 <div className="metricHeader">
                     <span>{copy.metric}</span>
@@ -1312,9 +1235,9 @@ export default function NumThresContrast() {
                     return (
                         <div className="metricRow" key={row.key}>
                             <span>{row.label}</span>
-                            <span>{formatValue(row.a)}</span>
-                            <span>{formatValue(row.b)}</span>
-                            <span className={`metricDiffValue ${getSignedClass(row.diff)}`}>{formatValue(row.diff)}</span>
+                            <span>{formatValue(row.a, row.key)}</span>
+                            <span>{formatValue(row.b, row.key)}</span>
+                            <span className={`metricDiffValue ${getSignedClass(row.diff)}`}>{formatValue(row.diff, row.key)}</span>
                             <span className={`metricRateValue ${rateInfo.className}`}>{rateInfo.text} <em>{rateInfo.arrow}</em></span>
                         </div>
                     )

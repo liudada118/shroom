@@ -15,12 +15,13 @@ import {
 } from "../../util/util";
 import gsap from "gsap";
 import { pageContext } from "../../page/test/Test";
-import { beginDynamicColorFrame, jetWhite3, lineInterp, setDynamicGammaColorEnabled } from "../../assets/util/line";
+import { beginDynamicColorFrame, jetWhite3, setDynamicGammaColorEnabled } from "../../assets/util/line";
+import { interpolatePressureDisplay as lineInterp, isPressureDisplayCellVisible } from "../../util/pressureDisplayInterpolation";
 import { getDisplayType, useEquipStore } from "../../store/equipStore";
 import { useWhyReRender } from "../../hooks/useWindowsize";
 import { applyZoomBounds, animateCameraZoom, bindZoomValueSync, getZoomValueFromCamera } from "../../util/threeZoom";
 import { getThreeDisplaySettings } from "../../util/threeDisplayProcessing";
-import { prepareChairModelAdc } from "../../util/chairModelDisplay";
+import { prepareChairModelAdc, prepareEndiBackPressureModel, isEndiBackPressureModelPointVisible } from "../../util/chairModelDisplay";
 import { isEndiBackPointVisible } from "../../util/endiBackVisibleMask";
 import { disableRightMouseControl } from "../../util/threeInteraction";
 
@@ -653,6 +654,26 @@ const Canvas =
         }
 
 
+        const getPointScale = (config, name, ix, iy, sourcePressure = 0, outline) => {
+            if (name !== 'back') return 1
+            const { sitnum1, sitnum2, sitInterp, sitInterp1, sitOrder } = config
+            const sourceRow = (ix - sitOrder) / sitInterp
+            const sourceCol = (iy - sitOrder) / sitInterp1
+            if (outline) {
+                const inGrid = sourceRow > -1 && sourceRow <= sitnum1 - 1 && sourceCol >= 0 && sourceCol < sitnum2
+                const visible = outline[Math.ceil(sourceRow) * sitnum2 + Math.floor(sourceCol)]
+                return inGrid && isPressureDisplayCellVisible(visible, sourcePressure) ? 1 : 0
+            }
+            // Model rows run from the bottom of the backrest to its head.
+            const nativeEndiBack = sitnum2 === 50 && sitnum1 === 64
+            const visibleRow = sitnum1 - 1 - sourceRow
+            const visible = nativeEndiBack
+                ? isEndiBackPressureModelPointVisible(visibleRow, sourceCol)
+                : isEndiBackPointVisible(visibleRow, sourceCol, sitnum2, sitnum1)
+            const inGrid = !nativeEndiBack || (visibleRow >= 0 && visibleRow < sitnum1 && sourceCol >= 0 && sourceCol < sitnum2)
+            return inGrid && isPressureDisplayCellVisible(visible, sourcePressure) ? 1 : 0
+        }
+
         const initPoint = (config, pointConfig, name, group) => {
             const { sitnum1, sitnum2, sitInterp, sitInterp1, sitOrder } = config
             const { position, rotation, scale, pointSize } = pointConfig
@@ -672,7 +693,7 @@ const Canvas =
                     positions[i + 1] = 0; // y
                     positions[i + 2] = ix * SEPARATION - (AMOUNTY * SEPARATION) / 2; // z
 
-                    scales[j] = 1;
+                    scales[j] = getPointScale(config, name, ix, iy);
                     colors[i] = 0 / 255;
                     colors[i + 1] = 0 / 255;
                     colors[i + 2] = 255 / 255;
@@ -1116,11 +1137,15 @@ const Canvas =
         // }
 
 
-        function sitRenew(config, name, ndata1, smoothBig) {
+        function sitRenew(config, name, ndata1, smoothBig, sourcePressure = ndata1, outline) {
             // console.log(ndata1)
             const { sitnum1, sitnum2, sitInterp, sitInterp1, sitOrder } = config
             const AMOUNTX = sitnum1 * sitInterp + sitOrder * 2;
             const AMOUNTY = sitnum2 * sitInterp1 + sitOrder * 2;
+            // Keep the pressure surface centered on the same model position
+            // even when a rectangular frame swaps its width and height.
+            const baseConfig = allConfig[name].dataConfig
+            const centerOffset = (baseConfig.sitnum2 * baseConfig.sitInterp1 - baseConfig.sitnum1 * baseConfig.sitInterp) / 2
 
 
             // const AMOUNTX = sitnum1 * sitInterp   //height
@@ -1152,6 +1177,12 @@ const Canvas =
                 sitOrder
             );
             const bigArrg = bigArrs
+            // Use the unsmoothed formula grid to preserve legitimate pressure
+            // at shoulder interpolation edges without revealing blur spill.
+            const sourceSupport = addSide(
+                lineInterp(sourcePressure, sitnum2, sitnum1, sitInterp1, sitInterp),
+                sitnum2 * sitInterp1, sitnum1 * sitInterp, sitOrder, sitOrder,
+            )
             beginDynamicColorFrame(bigArrg, colorLimit, colorScope)
 
             let k = 0, l = 0, j = 0;
@@ -1163,11 +1194,11 @@ const Canvas =
                     //柔化处理smooth
                     smoothBig[l] = value;
 
-                    position[k] = iy * SEPARATION - (AMOUNTX * SEPARATION) / 2; // x
+                    position[k] = (iy - AMOUNTY / 2 + centerOffset) * SEPARATION; // x
 
                     position[k + 1] = smoothBig[l] * height * 0.1; // y (乘以0.1缩放因子使高度调节更合理)
 
-                    position[k + 2] = ix * SEPARATION - (AMOUNTY * SEPARATION) / 2; // z 
+                    position[k + 2] = (ix - AMOUNTX / 2 - centerOffset) * SEPARATION; // z
 
                     let rgb
                     // if (name == 'sit') {
@@ -1186,13 +1217,7 @@ const Canvas =
                     //     }
                     // }
 
-                    const sourceRow = (ix - sitOrder) / sitInterp
-                    const sourceCol = (iy - sitOrder) / sitInterp1
-                    // The 3D backrest is visually flipped vertically relative to the 2D matrix.
-                    const visibleRow = name === 'back' ? sitnum1 - 1 - sourceRow : sourceRow
-                    const isPaddingPoint = false
-                    const isHidden = isPaddingPoint;
-                    scales[j] = isHidden ? 0 : 1;
+                    scales[j] = getPointScale(config, name, ix, iy, sourceSupport[l], outline);
 
 
 
@@ -1255,6 +1280,8 @@ const Canvas =
             back: new Array(backConfig.total).fill(1),
             sit: new Array(sitConfig.total).fill(1),
         }
+        let previousBackOutline
+        let modelBackOutline
         // const sitDataRef = useRef(props.sitData);
         // useEffect(() => { sitDataRef.current = props.sitData }, [props.sitData]);
         // return ref; // .current 永远是最新
@@ -1287,25 +1314,52 @@ const Canvas =
             const defaultSitLen = sitW * sitH
             const defaultBackLen = backW * backH
 
-            const metricMode = 'adc'
-            const metricData = props.metricData?.current?.adc || {}
+            const metricFrame = props.metricData?.current
+            const metricData = metricFrame?.pressure || {}
             const data = {
-                back: metricData.back || new Array(defaultBackLen).fill(0),
-                sit: metricData.sit || new Array(defaultSitLen).fill(0),
+                back: metricData.back || new Array(defaultBackLen).fill(null),
+                sit: metricData.sit || new Array(defaultSitLen).fill(null),
             }
-            // The complete algorithm rotates the rectangular backrest display.
-            // Reorient only this rendering copy to the model's existing grid.
-            const dimensions = useEquipStore.getState().metricDimensions || {}
-            if (dimensions.back?.width === backH && dimensions.back?.height === backW && backW !== backH) {
-                data.back = rotateMatrix(data.back, dimensions.back.height, dimensions.back.width)
-            }
-
+            // New 50×64 backrest grids share the model width and height.
+            // Historical landscape grids still need the original model mapping.
+            const dimensions = metricFrame?.dimensions?.back || { width: backW, height: backH }
+            const isEndiBack = backW === 50 && backH === 64
+            const outline = isEndiBack ? metricFrame?.endiBackOutline : undefined
+            const rotation = metricFrame?.orientation?.back?.[0]?.rotateDegree || 0
+            const logicalWidth = rotation % 180 === 90 ? dimensions.height : dimensions.width
+            const transpose = (outline ? logicalWidth : dimensions.width) === 64
+            const prepareBack = values => isEndiBack
+                ? prepareEndiBackPressureModel(values, dimensions.width, dimensions.height, transpose)
+                : prepareChairModelAdc(values, backW, backH)
+            const modelWidth = transpose ? dimensions.height : dimensions.width
+            const swapped = outline && modelWidth !== backW
+            const liveBackConfig = swapped ? {
+                ...backConfig,
+                sitnum1: backW,
+                sitnum2: backH,
+                sitInterp: backConfig.sitInterp1,
+                sitInterp1: backConfig.sitInterp,
+            } : backConfig
             data.sit = prepareChairModelAdc(data.sit, sitW, sitH)
-            data.back = prepareChairModelAdc(data.back, backW, backH)
+            data.back = prepareBack(data.back)
+
+            const sourcePressure = metricFrame?.sourcePressure || metricData
+            const sourceData = {
+                sit: prepareChairModelAdc(sourcePressure.sit, sitW, sitH),
+                back: prepareBack(sourcePressure.back),
+            }
+            if (outline !== previousBackOutline) {
+                modelBackOutline = outline ? prepareBack(outline) : undefined
+                previousBackOutline = outline
+            }
 
             Object.keys(allConfig).forEach((key) => {
                 const obj = allConfig[key]
-                sitRenew(obj.dataConfig, obj.name, data[obj.name], smoothBig[obj.name]);
+                const points = pointGroup.children.find(child => child.name === obj.name)
+                if (points) points.material.opacity = data[obj.name].some(Number.isFinite) ? 1 : 0
+                const isBack = obj.name === 'back'
+                sitRenew(isBack ? liveBackConfig : obj.dataConfig, obj.name, data[obj.name], smoothBig[obj.name],
+                    sourceData[obj.name], isBack ? modelBackOutline : undefined);
             })
             // animationRequestId =requestAnimationFrame(animate);
             renderer.render(scene, camera.current);

@@ -18,7 +18,13 @@ export interface MatrixItem {
   calibrationSourceAdcArr?: number[]
   calibrationAdcArr?: number[]
   calibrationValidMask?: number[]
+  /** Calibrated per-cell pressure in kPa, aligned with arr/rawAdcArr. */
   pressureArr?: Array<number | null>
+  pressureDisplayAvailable?: boolean
+  pressureDisplayReason?: string | null
+  pressureDisplaySource?: string
+  pressureDisplayOrientation?: string
+  pressureUnit?: string
   forceArr?: Array<number | null>
   pointAreaArr?: Array<number | null>
   forceDistributionAvailable?: boolean

@@ -1,4 +1,14 @@
-import { getPressureMetricDisplay } from './pressureMetrics'
+import { getPressureMetricDisplay } from './pressureMetrics.js'
+
+export const CHART_PRESSURE_UNIT = 'N/cm²'
+
+// The calibration and stored samples remain kPa. Convert only the chart's
+// presentation value so changing units cannot alter force, area or downloads.
+export function chartPressureFromKPa(value) {
+  if (!['number', 'string'].includes(typeof value) || (typeof value === 'string' && !value.trim())) return null
+  const numeric = Number(value)
+  return Number.isFinite(numeric) ? numeric * 0.1 : null
+}
 
 // ADC is a visualization mode, never a physical calibration/export unit.
 export function getChartMetricDisplay(mode, t, language) {

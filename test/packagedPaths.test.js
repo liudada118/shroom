@@ -23,7 +23,16 @@ function setup(t) {
   fs.writeFileSync(path.join(resources, 'db/corrupt-backups/old.db'), 'corrupt')
   fs.writeFileSync(path.join(resources, 'data/csv/sample.csv'), 'sample')
   fs.writeFileSync(path.join(appPath, 'config.txt'), 'bundled config')
-  fs.symlinkSync(path.join(resources, 'db/init.db'), path.join(resources, 'db/link.db'))
+  const link = path.join(resources, 'db/link.db')
+  if (process.platform === 'win32') {
+    // A junction exercises the same exclusion without Windows symlink privileges.
+    const target = path.join(root, 'linked-db')
+    fs.mkdirSync(target)
+    fs.writeFileSync(path.join(target, 'linked.db'), 'linked database')
+    fs.symlinkSync(target, link, 'junction')
+  } else {
+    fs.symlinkSync(path.join(resources, 'db/init.db'), link)
+  }
 
   function boot(packaged = true) {
     const state = {}
@@ -91,7 +100,7 @@ test('first launch seeds required files without transient or corrupt databases',
   assert.equal(fs.readFileSync(path.join(userData, 'data/csv/sample.csv'), 'utf8'), 'sample')
   assert.equal(fs.readFileSync(path.join(userData, 'config.txt'), 'utf8'), 'bundled config')
   for (const name of ['car.db-wal', 'car.db-shm', 'corrupt-backups', 'link.db']) {
-    assert.equal(fs.existsSync(path.join(userData, 'db', name)), false, name)
+    assert.equal(fs.lstatSync(path.join(userData, 'db', name), { throwIfNoEntry: false }), undefined, name)
   }
 })
 

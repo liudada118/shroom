@@ -5,16 +5,17 @@ const XLSX = require("xlsx");
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { timeStampTo_Date } = require("./time");
 const constantObj = require("./config");
 const {
   PROCESSING_VERSION,
+  MATRIX_CONFIG,
   ensureProcessedMatrixItem,
   prepareFullAlgorithmHistory,
 } = require('./pressureFrameProcessor');
 const {
   FULL_PROCESSING_VERSION, FULL_RAW_DISPLAY_ORIENTATION, FULL_ADC_PREPROCESSING, FULL_DISTRIBUTION,
   FULL_ALGORITHM_CONTRACT, isFullAlgorithmMetrics, getPressureChartMetrics,
+  getLegacyBackrestLayout, transposeBackrestSelection,
 } = require('./fullAlgorithmProcessor');
 
 // ─── 传感器点位配置 ──────────────────────────────────────
@@ -28,36 +29,17 @@ const pointConfig = {
 };
 
 const CSV_IMPORT_INVALID_MESSAGE = '数据有误'
-const CSV_FORMAT_VERSION = '2.0'
-const SOFTWARE_VERSION = 'endi1.0.1'
 const PRESSURE_UNIT = 'software_unit'
 const validImportMatrixLengths = new Set([
   ...Object.values(pointConfig).map((config) => config.width * config.height),
   4096,
 ])
 
-/**
- * 将一维数组索引转换为矩阵中的二维点位置坐标
- * @param {number} index - 一维数组索引
- * @param {string} key - 传感器 key
- * @param {object} [selectInfo] - 框选区域信息 { xStart, yStart, selectWidth }
- * @returns {string} 二维点位置坐标字符串，如 "(2, 3)" 表示第2行第3列（从0开始）
- */
-function indexToCoord(index, key, selectInfo) {
-  if (index === '' || index === undefined || index === null || index < 0) return ''
-  const config = pointConfig[key]
-  if (!config) return String(index)
-  let col, row
-  if (selectInfo) {
-    // 框选区域：索引是在子数组中的位置，需要加上偏移量
-    const { xStart, yStart, selectWidth } = selectInfo
-    col = (index % selectWidth) + xStart
-    row = Math.floor(index / selectWidth) + yStart
-  } else {
-    // 完整矩阵
-    col = index % config.width
-    row = Math.floor(index / config.width)
-  }
+// Coordinates are zero-based (row, column), including selected-area offsets.
+function indexToCoord(index, width, selection) {
+  if (!Number.isInteger(index) || index < 0 || width <= 0) return ''
+  const col = index % width + (selection?.xStart ?? 0)
+  const row = Math.floor(index / width) + (selection?.yStart ?? 0)
   return `(${row}, ${col})`
 }
 
@@ -223,76 +205,52 @@ function getCanonicalMetricStats(key, item = {}, pointAreaCm2 = 1, options = {})
   return result
 }
 
-function getMetricStatsFromValues(pressureValues, forceValues, pointAreaCm2 = 1, calibrationValidMask = null, pointAreaValues = null, forceDistributionAvailable = true, algorithmUnavailable = false) {
-  const length = Math.max(pressureValues.length, forceValues.length)
-  const resolvedValidMask = Array.isArray(calibrationValidMask) && calibrationValidMask.length === length
-    ? calibrationValidMask
-    : Array.from({ length }, (_, index) => (
-      Number(pressureValues[index]) > 0 || Number(forceValues[index]) > 0 ? 1 : 0
-    ))
-  return getCanonicalMetricStats('__selection__', {
-    arr: resolvedValidMask,
-    pressureArr: pressureValues,
-    forceArr: forceValues,
-    calibrationValidMask: resolvedValidMask,
-    pointAreaArr: pointAreaValues,
-    forceDistributionAvailable,
-    algorithmMetrics: algorithmUnavailable ? { contract: FULL_ALGORITHM_CONTRACT, version: 'unknown', status: 'unavailable' } : undefined,
-    processing: { version: PROCESSING_VERSION },
-  }, pointAreaCm2, { precomputed: true })
+function getExportGrid(item, field) {
+  const values = item[field]
+  if (!Array.isArray(values) || values.length !== item.arr.length || !values.some(Number.isFinite)) return null
+  return values.map(value => Number.isFinite(value) && value >= 0 ? value : null)
 }
 
-function normalizePressureMetricMode(mode) {
-  return mode === 'pressure' ? 'pressure' : 'force'
-}
-
-function getExportMetricStats(stats, metricMode, pointAreaCm2) {
-  if (stats.algorithmMetricsSource) {
-    return { max: null, aver: metricOrNull(stats.pressureAverage), total: metricOrNull(stats.forceTotal) }
-  }
-  const mode = normalizePressureMetricMode(metricMode)
-  if (mode === 'pressure') {
-    return {
-      max: metricOrNull(stats.pressureMax),
-      aver: metricOrNull(stats.pressureAverage),
-      total: metricOrNull(stats.forceTotal),
+function summarizeExportPressureGrid(values) {
+  if (!values?.some(Number.isFinite)) return { max: null, aver: null, count: null, maxIndex: null }
+  let max = 0
+  let maxIndex = null
+  let total = 0
+  let count = 0
+  values.forEach((value, index) => {
+    if (!Number.isFinite(value) || value <= 0) return
+    total += value
+    count++
+    if (value > max) {
+      max = value
+      maxIndex = index
     }
-  }
+  })
+  return { max, aver: count ? total / count : 0, count, maxIndex }
+}
+
+function getExportPressureDetails(stats, pressureGrid) {
+  const grid = summarizeExportPressureGrid(pressureGrid)
+  if (!stats.algorithmMetricsSource) return grid
+  const algorithm = stats.processedItem.algorithmMetrics
+  if (algorithm.status === 'unavailable') return grid
+  const diagnostics = getPressureChartMetrics(algorithm.pressureMetrics)
+  const summary = algorithm.summary || {}
   return {
-    max: metricOrNull(stats.forceMax),
-    aver: metricOrNull(stats.forceAverage),
-    total: metricOrNull(stats.forceTotal),
+    max: diagnostics.maxPressureKPa ?? metricOrNull(summary.maxPressureKPa) ?? grid.max,
+    aver: diagnostics.algorithmAveragePressureKPa ?? metricOrNull(summary.algorithmAveragePressureKPa) ?? grid.aver,
+    count: diagnostics.activePointCount ?? metricOrNull(summary.activePointCount) ?? grid.count,
+    maxIndex: grid.maxIndex,
   }
 }
 
-function getExportMetricActiveStats(stats, metricMode) {
-  if (normalizePressureMetricMode(metricMode) === 'pressure') {
-    return {
-      count: metricOrNull(stats.pressureActiveCount),
-      area: metricOrNull(stats.pressureEffectiveArea),
-      maxIndex: stats.pressureMaxIndex,
-    }
-  }
-  return {
-    count: metricOrNull(stats.forceActiveCount),
-    area: metricOrNull(stats.forceEffectiveArea),
-    maxIndex: stats.forceMaxIndex,
-  }
-}
-
-function getExportMetricPointValues(stats, metricMode) {
-  if (isFullAlgorithmMetrics(stats.processedItem?.algorithmMetrics)) {
-    const item = stats.processedItem
-    if (item.rawDisplayAvailable === false) return item.arr.map(() => null)
-    return Array.isArray(item.rawAdcArr) ? item.rawAdcArr.slice() : item.arr.map(() => null)
-  }
-  const sourceValues = normalizePressureMetricMode(metricMode) === 'pressure'
-    ? stats.pressureValues
-    : stats.forceValues
-  if (stats.algorithmUnavailable || (normalizePressureMetricMode(metricMode) === 'force' && stats.forceDistributionAvailable === false)) {
-    return sourceValues.map(() => null)
-  }
-  return sourceValues.map((value) => Number((Number(value) || 0).toFixed(1)))
+function getExportMetricStats(stats, pressureGrid) {
+  const item = stats.processedItem
+  const grid = pressureGrid === undefined
+    ? (item.pressureDisplayAvailable === false ? null : getExportGrid(item, 'pressureArr'))
+    : pressureGrid
+  const details = getExportPressureDetails(stats, grid)
+  return { ...details, total: metricOrNull(stats.forceTotal) }
 }
 
 function isAllDigits(str) {
@@ -448,33 +406,6 @@ function normalizeExportDirection(direction) {
   else if (!normalized.up) normalized.data_direction = 'vertical'
   else normalized.data_direction = 'none'
   return normalized
-}
-
-function normalizeExportZeroState(zeroState) {
-  return {
-    zero_enabled: Boolean(zeroState?.zero_enabled ?? zeroState?.enabled),
-    zero_time: zeroState?.zero_time || zeroState?.zeroTime || '',
-    has_baseline: Boolean(zeroState?.has_baseline),
-  }
-}
-
-function getDeviceMacFromItem(item = {}) {
-  const port = item.rawFrame?.port
-  if (port && item.macInfo?.[port]?.uniqueId) return item.macInfo[port].uniqueId
-  return item.deviceMac || item.device_mac || item.uniqueId || ''
-}
-
-function getPressureConversion(key) {
-  if (key === 'carY-back' || key === 'carY-sit') {
-    return {
-      pressure_conversion: 'carY_100_div_3',
-      pressure_conversion_desc: 'carY 数据按 100/3 规则换算后用于展示、统计、采集和导出',
-    }
-  }
-  return {
-    pressure_conversion: 'none',
-    pressure_conversion_desc: '',
-  }
 }
 
 // ─── Promise 包装的 DB 操作 ──────────────────────────────
@@ -838,10 +769,19 @@ function getExportKeyFieldId(key, field) {
 }
 
 const EXPORT_BASE_FIELDS = [
-  { id: 'avg_pressure', title: '换算压强(kPa)' },
+  { id: 'max_pressure', title: '最大压强(N/cm²)' },
+  { id: 'max_pressure_coord', title: '最大压强坐标' },
+  { id: 'avg_pressure', title: '平均压强(N/cm²)' },
   { id: 'contact_area', title: '受力面积(cm²)' },
+  { id: 'pressure_data', title: '压强数据(N/cm²)' },
+  { id: 'point_count', title: '有效点数' },
+  { id: 'total_pressure_n', title: '压力总和(N)' },
   { id: 'real_data', title: '原始ADC数据' },
-  { id: 'total_pressure_n', title: '总压力(N)' },
+]
+
+const EXPORT_MATRIX_SHAPE_FIELDS = [
+  { id: 'matrix_width', title: '矩阵宽度' },
+  { id: 'matrix_height', title: '矩阵高度' },
 ]
 
 const EXPORT_FIXED_FIELDS = [
@@ -849,36 +789,30 @@ const EXPORT_FIXED_FIELDS = [
   { id: 'elapsed_seconds', title: '秒数(s)' },
 ]
 
-function getExportBaseFields(metricMode) {
-  return EXPORT_BASE_FIELDS.map((field) => ({ ...field }))
-}
-
-function formatExportDecimal(value, digits = 1) {
-  if (value == null) return ''
-  const num = Number(value)
-  return Number.isFinite(num) ? num.toFixed(digits) : Number(0).toFixed(digits)
+function formatExportDecimal(value, digits = 3) {
+  return Number.isFinite(value) ? value.toFixed(digits) : ''
 }
 
 function buildSingleKeyExportHeaders(key, options = {}) {
-  const { suffix = '', labelSuffix = '', metricMode = 'force' } = options
+  const { suffix = '', labelSuffix = '' } = options
   const label = `${getExportKeyLabel(key)}${labelSuffix}`
   const idPrefix = suffix ? `${key}_${suffix}` : key
-  return getExportBaseFields(metricMode).filter((field) => !suffix || field.id === 'real_data').map((field) => ({
+  const fields = suffix ? EXPORT_BASE_FIELDS : [...EXPORT_BASE_FIELDS, ...EXPORT_MATRIX_SHAPE_FIELDS]
+  return fields.map((field) => ({
     id: getExportKeyFieldId(idPrefix, field.id),
     title: `${label}${field.title}`,
   }))
 }
 
-function buildExportHeadersForKeys(keys, selectionMap = {}, metricMode = 'force') {
+function buildExportHeadersForKeys(keys, selectionMap = {}) {
   const headers = [...EXPORT_FIXED_FIELDS]
   sortExportKeys(keys).forEach((key) => {
-    headers.push(...buildSingleKeyExportHeaders(key, { metricMode }))
+    headers.push(...buildSingleKeyExportHeaders(key))
     const selectionCount = Math.min(4, Math.max(0, Number(selectionMap[key] || 0)))
     for (let index = 1; index <= selectionCount; index++) {
       headers.push(...buildSingleKeyExportHeaders(key, {
         suffix: `selection_${index}`,
         labelSuffix: `框选${index}`,
-        metricMode,
       }))
     }
   })
@@ -890,7 +824,7 @@ function normalizeExportOptions(options = {}) {
   const fields = Array.isArray(options.fields)
     ? options.fields.map((field) => String(field || '').trim()).filter(Boolean)
     : []
-  return { format, fields, metricMode: normalizePressureMetricMode(options.metricMode) }
+  return { format, fields }
 }
 
 function filterExportHeaders(headers, fields) {
@@ -898,10 +832,19 @@ function filterExportHeaders(headers, fields) {
   const selected = new Set(fields)
   const filtered = headers.filter((header) => {
     if (selected.has(header.id)) return true
-    return EXPORT_BASE_FIELDS.some((field) => {
+    return [...EXPORT_BASE_FIELDS, ...EXPORT_MATRIX_SHAPE_FIELDS].some((field) => {
       return selected.has(field.id) && header.id.endsWith(`_${field.id}`)
     })
   })
+  const matrixPrefixes = new Set(filtered.flatMap(({ id }) => {
+    const field = id.match(/^(.*?)_(pressure_data|real_data)$/)
+    return field ? [field[1].replace(/_selection_\d+$/, '')] : []
+  }))
+  if (matrixPrefixes.size) {
+    const fieldIds = new Set(filtered.map(({ id }) => id))
+    return headers.filter(({ id }) => fieldIds.has(id) || id === 'timestamp'
+      || [...matrixPrefixes].some(prefix => id === `${prefix}_matrix_width` || id === `${prefix}_matrix_height`))
+  }
   return filtered.length ? filtered : headers
 }
 
@@ -930,12 +873,8 @@ async function writeXlsxFile(filePath, headers, records) {
   XLSX.writeFile(workbook, filePath, { bookType: 'xlsx' })
 }
 
-async function getExportFieldOptions({ db, params, exportOptions = {} }) {
-  const { metricMode } = normalizeExportOptions(exportOptions)
-  const headers = [
-    ...EXPORT_FIXED_FIELDS,
-    ...getExportBaseFields(metricMode),
-  ]
+async function getExportFieldOptions() {
+  const headers = [...EXPORT_FIXED_FIELDS, ...EXPORT_BASE_FIELDS, ...EXPORT_MATRIX_SHAPE_FIELDS]
   return {
     fields: headers.map((header) => ({ value: header.id, label: header.title })),
     defaultFields: headers.map((header) => header.id),
@@ -953,11 +892,8 @@ function isExportSelectionRegion(value) {
   )
 }
 
-function normalizeExportSelectionRegion(region, key, data, item = {}) {
+function normalizeExportSelectionRegion(region, { width, height }) {
   if (!isExportSelectionRegion(region)) return null
-  const matrixSize = inferExportMatrixSize(key, data, item)
-  const width = Number(region.width || matrixSize.width)
-  const height = Number(region.height || matrixSize.height)
   const xStart = Math.max(0, Math.min(width, Math.floor(Number(region.xStart))))
   const xEnd = Math.max(xStart, Math.min(width, Math.ceil(Number(region.xEnd))))
   const yStart = Math.max(0, Math.min(height, Math.floor(Number(region.yStart))))
@@ -978,7 +914,7 @@ function collectExportSelectionRegions(raw) {
   return Object.values(raw).flatMap((value) => collectExportSelectionRegions(value))
 }
 
-function getExportSelectionRegions(selectOverride, key, data, item = {}) {
+function getExportSelectionRegions(selectOverride, key, data, item = {}, legacyLayout = getLegacyBackrestLayout(key, item)) {
   if (!selectOverride || typeof selectOverride !== 'object') return []
   const shortKey = String(key || '').split('-').pop()
   const candidates = [
@@ -987,9 +923,18 @@ function getExportSelectionRegions(selectOverride, key, data, item = {}) {
     key.includes('-') ? selectOverride[key.replace(/^[^-]+-/, '')] : null,
   ]
   const regions = candidates.flatMap((candidate) => collectExportSelectionRegions(candidate))
+  const sourceSize = inferExportMatrixSize(key, data, item)
+  const portraitSize = legacyLayout ? { width: legacyLayout.height, height: legacyLayout.width } : null
   const seen = new Set()
   return regions
-    .map((region) => normalizeExportSelectionRegion(region, key, data, item))
+    .map((region) => {
+      // A selection drawn in the current playback view already uses portrait coordinates.
+      if (portraitSize && Number(region.width) === portraitSize.width && Number(region.height) === portraitSize.height) {
+        return normalizeExportSelectionRegion(region, portraitSize)
+      }
+      const normalized = normalizeExportSelectionRegion(region, sourceSize)
+      return legacyLayout && normalized ? transposeBackrestSelection(normalized, legacyLayout) : normalized
+    })
     .filter(Boolean)
     .filter((region) => {
       const signature = `${region.xStart}:${region.yStart}:${region.xEnd}:${region.yEnd}:${region.width}:${region.height}`
@@ -1002,11 +947,11 @@ function getExportSelectionRegions(selectOverride, key, data, item = {}) {
 
 function sliceSelectionData(data, region) {
   const result = []
-  if (!Array.isArray(data) || !region) return result
+  if (!Array.isArray(data) || !region) return null
   for (let y = region.yStart; y < region.yEnd; y++) {
     for (let x = region.xStart; x < region.xEnd; x++) {
       const value = data[y * region.width + x]
-      result.push(Number.isFinite(Number(value)) ? Number(value) : 0)
+      result.push(Number.isFinite(value) ? value : null)
     }
   }
   return result
@@ -1022,11 +967,31 @@ function getSelectionCountMap(selectOverride, keys, firstData) {
   return map
 }
 
-function getExportTargetLabel(key, region = null, index = 0) {
-  const baseLabel = getExportKeyLabel(key)
-  if (!region) return baseLabel
-  const regionName = String(region.name || region.regionName || '').trim()
-  return regionName ? `${baseLabel}框选${index + 1}-${regionName}` : `${baseLabel}框选${index + 1}`
+function transposeExportGrid(grid, { width, height, reverseAxes }) {
+  if (!grid) return null
+  const count = width * height
+  return Array.from({ length: count }, (_, index) => {
+    const source = (index % height) * width + Math.floor(index / height)
+    return grid[reverseAxes ? count - 1 - source : source]
+  })
+}
+
+function writeExportMetrics(target, prefix, metrics, pressureGrid, rawGrid, size, region) {
+  const write = (key, value) => { target[getExportKeyFieldId(prefix, key)] = value }
+  write('max_pressure', metrics.max === null ? '' : formatExportDecimal(metrics.max / 10))
+  write('max_pressure_coord', indexToCoord(metrics.maxIndex, size.width, region))
+  write('avg_pressure', metrics.aver === null ? '' : formatExportDecimal(metrics.aver / 10))
+  write('contact_area', metrics.area)
+  write('pressure_data', pressureGrid?.some(Number.isFinite)
+    ? JSON.stringify(pressureGrid.map(value => value === null ? null : Number(formatExportDecimal(value / 10))))
+    : '')
+  write('point_count', metrics.count)
+  write('total_pressure_n', formatExportDecimal(metrics.total))
+  write('real_data', rawGrid?.some(Number.isFinite) ? JSON.stringify(rawGrid) : '')
+  if (!region) {
+    write('matrix_width', size.width)
+    write('matrix_height', size.height)
+  }
 }
 
 // ─── CSV 导出 ────────────────────────────────────────────
@@ -1068,7 +1033,6 @@ function dbload(db, param, file, isPackaged, selectJson, customDownloadPath, dat
       }
       const selectionCountMap = getSelectionCountMap(selectOverride, keyArr, firstData)
       const normalizedExportOptions = normalizeExportOptions(exportOptions)
-      const metricMode = normalizedExportOptions.metricMode
 
       // 根据前几帧 timestamp 自动推算帧率
       let detectedHz = 12 // 默认帧率
@@ -1085,7 +1049,6 @@ function dbload(db, param, file, isPackaged, selectJson, customDownloadPath, dat
       const csvDataRows = []
       const remarkRow = await getRemark({ db, params: [param] })
       const aliasFromDb = remarkRow?.alias
-      const remarkText = remarkRow?.remark ?? ''
 
       for (let i = 0; i < rows.length; i++) {
         const rowData = JSON.parse(rows[i].data)
@@ -1095,9 +1058,6 @@ function dbload(db, param, file, isPackaged, selectJson, customDownloadPath, dat
           elapsed_seconds: Number.isFinite(elapsedMs)
             ? Math.max(0, elapsedMs / 1000).toFixed(3)
             : (i / detectedHz).toFixed(3),
-          back_device_mac: '',
-          sit_device_mac: '',
-          remark: remarkText,
         }
         let hasFrameMatrixData = false
 
@@ -1112,194 +1072,40 @@ function dbload(db, param, file, isPackaged, selectJson, customDownloadPath, dat
           const pointAreaCm2 = pointInfo ? pointArea / 100 : 1
           const canonicalStats = getCanonicalMetricStats(key, item, pointAreaCm2)
           const processedItem = canonicalStats.processedItem
-          const data = processedItem.arr
-          const pressureStats = {
-            ...canonicalStats,
-            max: canonicalStats.pressureMax,
-            aver: canonicalStats.pressureAverage,
-            total: canonicalStats.forceTotal,
-          }
-          const canonicalActiveStats = getExportMetricActiveStats(canonicalStats, metricMode)
+          const sourceSize = inferExportMatrixSize(key, processedItem.arr, processedItem)
+          const legacyLayout = getLegacyBackrestLayout(key, processedItem)
+          const size = legacyLayout ? { width: legacyLayout.height, height: legacyLayout.width } : sourceSize
+          const toExportOrder = grid => legacyLayout ? transposeExportGrid(grid, legacyLayout) : grid
+          const pressureGrid = processedItem.pressureDisplayAvailable === false
+            ? null : toExportOrder(getExportGrid(processedItem, 'pressureArr'))
+          const rawGrid = processedItem.rawDisplayAvailable === false
+            ? null : toExportOrder(getExportGrid(processedItem, 'rawAdcArr'))
+          const metrics = getExportMetricStats(canonicalStats, pressureGrid)
+          metrics.area = metricOrNull(canonicalStats.effectiveArea)
+          writeExportMetrics(frameEntry, key, metrics, pressureGrid, rawGrid, size)
 
-          const rowEntry = {}
-          rowEntry.time = timeStampTo_Date(rows[i].timestamp)
-          rowEntry.sec = (i / detectedHz).toFixed(2)
-
-          // 框选区域计算：导出保留整体靠背/坐垫列，同时按同一字段模板展开最多 4 个框选列。
-          const selectionRegions = getExportSelectionRegions(selectOverride, key, data, item)
-          const obj = selectionRegions[0] || null
-          const selectArr = obj ? sliceSelectionData(data, obj) : []
-          const selectPressureValues = obj ? sliceSelectionData(canonicalStats.pressureValues, obj) : []
-          const selectForceValues = obj ? sliceSelectionData(canonicalStats.forceValues, obj) : []
-          const selectValidMask = obj ? sliceSelectionData(canonicalStats.calibrationValidMask, obj) : []
-          const selectPointAreas = obj && canonicalStats.pointAreaValues ? sliceSelectionData(canonicalStats.pointAreaValues, obj) : null
-          const selectCanonicalStats = getMetricStatsFromValues(
-            selectPressureValues,
-            selectForceValues,
-            pointAreaCm2,
-            selectValidMask,
-            selectPointAreas,
-            canonicalStats.forceDistributionAvailable,
-            canonicalStats.algorithmUnavailable,
-          )
-          const selectPressureStats = {
-            ...selectCanonicalStats,
-            max: selectCanonicalStats.pressureMax,
-            aver: selectCanonicalStats.pressureAverage,
-            total: selectCanonicalStats.forceTotal,
-          }
-          const selectActiveStats = getExportMetricActiveStats(selectCanonicalStats, metricMode)
-          const press = canonicalStats.forceTotal
-          const area = canonicalActiveStats.count
-          const max = canonicalStats.pressureMax
-          const min = canonicalStats.pressureMin
-          const aver = canonicalStats.pressureAverage
-          const maxIndex = canonicalActiveStats.maxIndex
-          const selectArea = selectActiveStats.count
-          const selectMin = selectCanonicalStats.pressureMin
-          const selectMaxIndex = selectActiveStats.maxIndex
-
-          const matrixSize = inferExportMatrixSize(key, data, processedItem)
-          const dataDirection = normalizeExportDirection(item.dataDirection)
-          const zeroState = normalizeExportZeroState(item.zeroState)
-          const pressureConversion = getPressureConversion(key)
-          const pressureAreaValue = canonicalActiveStats.area
-          const exportMetricStats = getExportMetricStats(pressureStats, metricMode, pointAreaCm2)
-          const exportMetricData = getExportMetricPointValues(pressureStats, metricMode)
-
-          // 计算框选区域受力面积
-          const selectAreaValue = selectActiveStats.area
-
-          rowEntry.csv_format_version = CSV_FORMAT_VERSION
-          rowEntry.software_version = SOFTWARE_VERSION
-          rowEntry.record_id = String(param)
-          rowEntry.frame_index = i
-          rowEntry.created_at = new Date().toISOString()
-          rowEntry.device_mac = getDeviceMacFromItem(item)
-          if (rowEntry.device_mac) {
-            if (String(key).includes('back')) {
-              frameEntry.back_device_mac = rowEntry.device_mac
-            } else if (String(key).includes('sit')) {
-              frameEntry.sit_device_mac = rowEntry.device_mac
+          const regions = getExportSelectionRegions(selectOverride, key, processedItem.arr, processedItem, legacyLayout)
+          regions.forEach((region, index) => {
+            const width = region.xEnd - region.xStart
+            const height = region.yEnd - region.yStart
+            const selectedPressure = sliceSelectionData(pressureGrid, region)
+            const selectedRaw = sliceSelectionData(rawGrid, region)
+            const fullSurface = width === size.width && height === size.height
+            let selectionMetrics = metrics
+            if (!fullSurface) {
+              selectionMetrics = { ...summarizeExportPressureGrid(selectedPressure), area: null, total: null }
+              if (!canonicalStats.algorithmMetricsSource) {
+                const pointAreas = sliceSelectionData(toExportOrder(canonicalStats.pointAreaValues), region)
+                const forces = sliceSelectionData(toExportOrder(getExportGrid(processedItem, 'forceArr')), region)
+                if (pointAreas?.every(Number.isFinite)) selectionMetrics.area = pointAreas.reduce((a, b) => a + b, 0)
+                else if (selectionMetrics.count !== null) selectionMetrics.area = selectionMetrics.count * pointAreaCm2
+                if (canonicalStats.forceDistributionAvailable && forces?.every(Number.isFinite)) {
+                  selectionMetrics.total = forces.reduce((a, b) => a + b, 0)
+                }
+              }
             }
-          }
-          rowEntry.device_type = key
-          rowEntry.system_type = String(file || '')
-          rowEntry.matrix_key = key
-          rowEntry.matrix_width = matrixSize.width
-          rowEntry.matrix_height = matrixSize.height
-          rowEntry.sample_rate_hz = detectedHz
-          rowEntry.hardware_sample_rate_hz = item.rawFrame?.hardware_sample_rate_hz || item.hardwareSampleRateHz || ''
-          rowEntry.baud_rate = item.rawFrame?.baud_rate || item.baudRate || ''
-          rowEntry.pressure_unit = PRESSURE_UNIT
-          rowEntry.pressure_conversion = pressureConversion.pressure_conversion
-          rowEntry.pressure_conversion_desc = pressureConversion.pressure_conversion_desc
-          rowEntry.noise_removed = Boolean(item.noiseRemoved || item.noise_removed)
-          rowEntry.data_direction_left = dataDirection.left
-          rowEntry.data_direction_up = dataDirection.up
-          rowEntry.rotate_degree = dataDirection.rotateDegree
-          rowEntry.data_direction = dataDirection.data_direction
-          rowEntry.zero_enabled = zeroState.zero_enabled
-          rowEntry.zero_time = zeroState.zero_time
-          rowEntry.zero_state = zeroState.has_baseline ? 'baseline_recorded' : (zeroState.zero_enabled ? 'enabled_no_baseline' : 'disabled')
-          rowEntry.timestamp = rows[i].timestamp
-          rowEntry.avg_pressure = pressureStats.aver
-          rowEntry.max_pressure = pressureStats.max
-          rowEntry.max_pressure_coord = indexToCoord(maxIndex, key)
-          rowEntry.min_pressure_non_zero = min
-          rowEntry.pressure_sum = pressureStats.total
-          rowEntry.contact_area = pressureAreaValue
-          rowEntry.active_sensor_count = area
-          rowEntry.real_data = JSON.stringify(data)
-          rowEntry[`${key}max`] = pressureStats.max
-          rowEntry[`${key}maxCoord`] = indexToCoord(maxIndex, key)
-          rowEntry[`${key}aver`] = pressureStats.aver
-          rowEntry[`${key}pressureArea`] = pressureAreaValue
-          rowEntry[`${key}realData`] = JSON.stringify(data)
-          rowEntry[`${key}selectMax`] = selectPressureStats.max
-          const selectWidth = (obj && obj.xEnd && obj.xStart !== undefined) ? (obj.xEnd - obj.xStart) : 0
-          const selectCoordInfo = (obj && selectWidth > 0) ? { xStart: obj.xStart, yStart: obj.yStart, selectWidth } : null
-          rowEntry[`${key}selectMaxCoord`] = indexToCoord(selectMaxIndex, key, selectCoordInfo)
-          rowEntry[`${key}selectAver`] = selectPressureStats.aver
-          rowEntry[`${key}selectArea`] = selectAreaValue
-          rowEntry[`${key}selectData`] = JSON.stringify(selectArr)
-          rowEntry.select_data = JSON.stringify(selectArr)
-          rowEntry.selection_1_id = obj ? (obj.region_id || 1) : ''
-          rowEntry.selection_1_name = obj ? (obj.name || obj.regionName || '框选1') : ''
-          rowEntry.selection_1_row_range = obj ? `${obj.yStart}-${obj.yEnd}` : ''
-          rowEntry.selection_1_column_range = obj ? `${obj.xStart}-${obj.xEnd}` : ''
-          rowEntry.selection_1_avg_pressure = selectPressureStats.aver
-          rowEntry.selection_1_max_pressure = selectPressureStats.max
-          rowEntry.selection_1_max_pressure_coord = rowEntry[`${key}selectMaxCoord`]
-          rowEntry.selection_1_min_pressure_non_zero = selectMin
-          rowEntry.selection_1_pressure_sum = selectPressureStats.total
-          rowEntry.selection_1_contact_area = selectAreaValue
-          rowEntry.selection_1_active_sensor_count = selectArea
-          rowEntry.selection_1_data = JSON.stringify(selectArr)
-
-          if (pointInfo) {
-            const pointValue = area
-            rowEntry[`${key}point`] = pointValue
-            rowEntry[`${key}pressTotal`] = pressureStats.total
-          }
-
-          const activePointCount = pointInfo
-            ? (rowEntry[`${key}point`] ?? area)
-            : area
-          rowEntry.max_pressure = rowEntry[`${key}max`]
-          rowEntry.max_pressure_coord = rowEntry[`${key}maxCoord`]
-          rowEntry.avg_pressure = rowEntry[`${key}aver`]
-          rowEntry.contact_area = rowEntry[`${key}pressureArea`]
-          rowEntry.real_data = rowEntry[`${key}realData`]
-          rowEntry.point_count = activePointCount
-          rowEntry.total_pressure_n = pointInfo ? rowEntry[`${key}pressTotal`] : press
-          rowEntry.remark = remarkText
-
-          frameEntry[getExportKeyFieldId(key, 'max_pressure')] = formatExportDecimal(exportMetricStats.max)
-          frameEntry[getExportKeyFieldId(key, 'max_pressure_coord')] = rowEntry[`${key}maxCoord`]
-          frameEntry[getExportKeyFieldId(key, 'avg_pressure')] = formatExportDecimal(exportMetricStats.aver)
-          frameEntry[getExportKeyFieldId(key, 'contact_area')] = rowEntry[`${key}pressureArea`]
-          frameEntry[getExportKeyFieldId(key, 'real_data')] = JSON.stringify(exportMetricData)
-          frameEntry[getExportKeyFieldId(key, 'point_count')] = activePointCount
-          frameEntry[getExportKeyFieldId(key, 'total_pressure_n')] = formatExportDecimal(exportMetricStats.total)
-          selectionRegions.forEach((region, regionIndex) => {
-            const regionPressureValues = sliceSelectionData(canonicalStats.pressureValues, region)
-            const regionForceValues = sliceSelectionData(canonicalStats.forceValues, region)
-            const regionValidMask = sliceSelectionData(canonicalStats.calibrationValidMask, region)
-            const regionPointAreas = canonicalStats.pointAreaValues ? sliceSelectionData(canonicalStats.pointAreaValues, region) : null
-            const regionPressureStats = getMetricStatsFromValues(
-              regionPressureValues,
-              regionForceValues,
-              pointAreaCm2,
-              regionValidMask,
-              regionPointAreas,
-              canonicalStats.forceDistributionAvailable,
-              canonicalStats.algorithmUnavailable,
-            )
-            const regionMetricStats = getExportMetricStats(regionPressureStats, metricMode, pointAreaCm2)
-            const regionActiveStats = getExportMetricActiveStats(regionPressureStats, metricMode)
-            const regionMetricData = isFullAlgorithmMetrics(processedItem.algorithmMetrics)
-              ? sliceSelectionData(exportMetricData, region)
-              : getExportMetricPointValues(regionPressureStats, metricMode)
-            const regionMax = regionMetricStats.max
-            const regionAver = regionMetricStats.aver
-            const regionAreaValue = regionActiveStats.area
-            const regionWidth = region.xEnd - region.xStart
-            const regionMaxIndex = regionActiveStats.maxIndex
-            const regionCoord = indexToCoord(regionMaxIndex, key, {
-              xStart: region.xStart,
-              yStart: region.yStart,
-              selectWidth: regionWidth,
-            })
-            const regionTotalPressure = regionMetricStats.total
-            const regionPrefix = `${key}_selection_${regionIndex + 1}`
-            frameEntry[getExportKeyFieldId(regionPrefix, 'max_pressure')] = formatExportDecimal(regionMax)
-            frameEntry[getExportKeyFieldId(regionPrefix, 'max_pressure_coord')] = regionCoord
-            frameEntry[getExportKeyFieldId(regionPrefix, 'avg_pressure')] = formatExportDecimal(regionAver)
-            frameEntry[getExportKeyFieldId(regionPrefix, 'contact_area')] = regionAreaValue
-            frameEntry[getExportKeyFieldId(regionPrefix, 'real_data')] = JSON.stringify(regionMetricData)
-            frameEntry[getExportKeyFieldId(regionPrefix, 'point_count')] = regionActiveStats.count
-            frameEntry[getExportKeyFieldId(regionPrefix, 'total_pressure_n')] = formatExportDecimal(regionTotalPressure)
+            writeExportMetrics(frameEntry, `${key}_selection_${index + 1}`, selectionMetrics,
+              selectedPressure, selectedRaw, { width, height }, region)
           })
           hasFrameMatrixData = true
         }
@@ -1323,15 +1129,6 @@ function dbload(db, param, file, isPackaged, selectJson, customDownloadPath, dat
         fs.mkdirSync(csvPath, { recursive: true })
       }
 
-      // 单个 key 的 CSV 表头（保留 ld 分支的中文表头）
-      function buildSingleKeyHeaders(key) {
-        return buildSingleKeyExportHeaders(key)
-      }
-
-      function buildCombinedHeaders(keys, selections = {}) {
-        return buildExportHeadersForKeys(keys, selections)
-      }
-
       // 写入单个 CSV 文件的辅助函数
       async function writeSingleCsv(filePath, headers, records) {
         const csvWriter = createCsvWriter({ path: filePath, header: headers })
@@ -1349,7 +1146,7 @@ function dbload(db, param, file, isPackaged, selectJson, customDownloadPath, dat
         const csvBaseName = buildCsvBaseName(file)
         const fileExt = normalizedExportOptions.format === 'xlsx' ? 'xlsx' : 'csv'
         const exportFilePath = path.join(csvPath, `${csvBaseName}_${safeName}.${fileExt}`)
-        const headers = filterExportHeaders(buildExportHeadersForKeys(keyArr, selectionCountMap, metricMode), normalizedExportOptions.fields)
+        const headers = filterExportHeaders(buildExportHeadersForKeys(keyArr, selectionCountMap), normalizedExportOptions.fields)
         const records = [...csvDataRows]
         if (normalizedExportOptions.format === 'xlsx') {
           await writeXlsxFile(exportFilePath, headers, records)
@@ -1589,7 +1386,8 @@ function isEmptyCsvValue(value) {
 
 // 压强/压力模式导出的数据列带单位后缀（如「坐垫压强数据(kPa)」「坐垫压力数据(N)」），
 // 表头判定与前缀提取都必须先剥掉单位，否则自家导出的文件反过来导入会被判为缺少必需表头。
-const CSV_UNIT_SUFFIX_PATTERN = /[（(]\s*(?:kpa|n|cm²|cm2)\s*[）)]\s*$/i
+const CSV_UNIT_SUFFIX_PATTERN = /[（(]\s*(?:kpa|n|cm²|cm2|n\s*\/\s*cm(?:²|2|\^2))\s*[）)]\s*$/i
+const CSV_CALIBRATED_PRESSURE_PATTERN = /压强数据[（(]\s*n\s*\/\s*cm(?:²|2|\^2)\s*[）)]$/i
 const CSV_METRIC_WORD_PATTERN = /(?:原始\s*ADC|压强|压力|pressure|force)\s*$/i
 
 function stripCsvUnitSuffix(header) {
@@ -1620,8 +1418,16 @@ function getMetricPrefix(realDataHeader) {
   return normalized.replace(/\s*原始数据$/, '').trim()
 }
 
+function isCalibratedExportColumn(headers, header) {
+  if (CSV_CALIBRATED_PRESSURE_PATTERN.test(header)) return true
+  if (!/原始\s*ADC数据$/i.test(header)) return false
+  const prefix = getMetricPrefix(header)
+  return headers.includes(`${prefix}矩阵宽度`) && headers.includes(`${prefix}矩阵高度`)
+}
+
 function hasImportMetricHeaders(headers, realDataHeader) {
   const normalizedHeaders = headers.map(normalizeCsvHeader)
+  if (isCalibratedExportColumn(normalizedHeaders, realDataHeader)) return true
   const prefix = getMetricPrefix(realDataHeader)
   if (/原始\s*ADC数据/i.test(realDataHeader)) {
     return [`${prefix}总压力(N)`, `${prefix}受力面积(cm²)`, `${prefix}换算压强(kPa)`]
@@ -1940,6 +1746,7 @@ function resolveImportMatrixKey(preferredKey, arr, frameData = {}) {
 
 function getCsvRowMatrixEntries(row) {
   const entries = []
+  const calibrated = new Map()
   if (isSelectionImportRow(row)) return entries
   const fallbackKey = normalizeCsvMatrixKey(row.matrix_key || row.device_type || row['矩阵标识'] || row['设备类型'] || getImportDataTarget(row))
 
@@ -1950,16 +1757,90 @@ function getCsvRowMatrixEntries(row) {
     }
   }
 
-  Object.keys(row || {}).forEach((header) => {
+  const headers = Object.keys(row || {})
+  headers.forEach((header) => {
     if (!isOriginalDataColumn(header) || isEmptyCsvValue(row[header])) return
     const arr = parseMatrixCsvValue(row[header])
     if (!arr) return
+    if (isCalibratedExportColumn(headers, header)) {
+      const prefix = getMetricPrefix(header)
+      const entry = calibrated.get(prefix) || { key: normalizeCsvMatrixKey(prefix), prefix }
+      const field = CSV_CALIBRATED_PRESSURE_PATTERN.test(header) ? 'calibratedPressure' : 'rawAdc'
+      entry[field] = arr
+      calibrated.set(prefix, entry)
+      return
+    }
     const key = fallbackKey || normalizeCsvMatrixKey(header) || inferImportMatrixKey(arr)
     if (!key || entries.some((entry) => entry.key === key)) return
     entries.push({ key, arr, metricMode: getImportMetricModeFromHeader(header) })
   })
 
+  for (const entry of calibrated.values()) {
+    const arr = entry.rawAdc || entry.calibratedPressure
+    if (arr.length === 1024 && /^endi-(back|sit)$/.test(entry.key)) entry.key = entry.key.replace('endi-', 'car-')
+    entries.push({ ...entry, arr, metricMode: 'calibrated-export' })
+  }
   return entries
+}
+
+function buildCalibratedImportItem(row, key, entry) {
+  const count = entry.arr.length
+  const shape = inferExportMatrixSize(key, entry.arr)
+  const widthValue = Number(row[`${entry.prefix}矩阵宽度`])
+  const heightValue = Number(row[`${entry.prefix}矩阵高度`])
+  const hasShape = Number.isInteger(widthValue) && Number.isInteger(heightValue)
+    && widthValue > 0 && heightValue > 0 && widthValue * heightValue === count
+  const width = hasShape ? widthValue : key === 'endi-back' ? 64 : shape.width
+  const height = hasShape ? heightValue : key === 'endi-back' ? 50 : shape.height
+  const missing = Array(count).fill(null)
+  const isGrid = values => Array.isArray(values) && values.length === count
+    && values.every(value => isNumericMatrixValue(value) && Number(value) >= 0)
+  const rawDisplayAvailable = isGrid(entry.rawAdc)
+  const pressureDisplayAvailable = isGrid(entry.calibratedPressure)
+  const raw = rawDisplayAvailable ? entry.rawAdc.map(Number) : missing.slice()
+  const pressureArr = pressureDisplayAvailable ? entry.calibratedPressure.map(value => Number(value) * 10) : missing.slice()
+  const grid = summarizeExportPressureGrid(pressureDisplayAvailable ? pressureArr : null)
+  const read = field => isNumericMatrixValue(row[`${entry.prefix}${field}`])
+    ? metricOrNull(row[`${entry.prefix}${field}`]) : null
+  const asKPa = value => value === null ? null : value * 10
+  const forceN = read('压力总和(N)')
+  const areaCm2 = read('受力面积(cm²)')
+  const avgPressureKPa = asKPa(read('平均压强(N/cm²)')) ?? grid.aver
+  const maxPressureKPa = asKPa(read('最大压强(N/cm²)')) ?? grid.max
+  const pointPressureCount = read('有效点数') ?? grid.count
+  const pressureMetrics = { avgPressureKPa, maxPressureKPa, pointPressureCount }
+  const hasPhysicalData = [forceN, areaCm2, avgPressureKPa, maxPressureKPa, pointPressureCount].some(Number.isFinite)
+  const rotation = key === 'endi-back' && width === 50 ? 0 : 3
+
+  return {
+    arr: raw.slice(), rawAdcArr: raw, rawDisplayAvailable,
+    rawDisplaySource: 'csv-declared-raw-adc',
+    pressureArr, pressureDisplayAvailable,
+    pressureDisplayReason: pressureDisplayAvailable ? null : 'historical_point_pressure_not_recorded',
+    pressureDisplaySource: 'calibration-point-pressure',
+    pressureDisplayOrientation: FULL_RAW_DISPLAY_ORIENTATION, pressureUnit: 'kPa',
+    forceArr: missing.slice(), pointAreaArr: missing.slice(), forceDistributionAvailable: false,
+    calibrationValidMask: pressureArr.map(value => value > 0 ? 1 : 0),
+    matrixMeta: { matrix_key: key, width, height, point_count: count },
+    deviceMac: getImportDeviceMac(row, key), deviceType: key,
+    algorithmMetrics: {
+      contract: FULL_ALGORITHM_CONTRACT, version: 'unknown',
+      status: hasPhysicalData ? 'complete' : 'unavailable',
+      source: 'csv-saved-force-area', pressureMethod: 'force-over-area', displayRotation: rotation,
+      forceMetrics: { forceN }, areaMetrics: { areaCm2 }, pressureMetrics,
+      summary: {
+        forceN, areaCm2, pressureMethod: 'force-over-area',
+        averagePressureKPa: forceN !== null && areaCm2 > 0 ? 10 * forceN / areaCm2 : null,
+        ...getPressureChartMetrics(pressureMetrics),
+      },
+    },
+    processing: {
+      version: FULL_PROCESSING_VERSION, adcPreprocessing: FULL_ADC_PREPROCESSING, pressureDistribution: FULL_DISTRIBUTION,
+      formulaFile: null, formulaProfile: null, algorithmVersion: 'unknown', algorithmContract: FULL_ALGORITHM_CONTRACT,
+      rawDisplayOrientation: FULL_RAW_DISPLAY_ORIENTATION, pressureMethod: 'force-over-area', importedMetric: true,
+      algorithmOptions: { rotation },
+    },
+  }
 }
 
 function getCsvFrameGroupKey(row, rowIndex) {
@@ -2000,10 +1881,15 @@ function buildCsvPlaybackData(csvRows) {
     }
 
     const frame = groups.get(groupKey)
-    entries.forEach(({ key, arr, metricMode }) => {
+    entries.forEach((entry) => {
+      const { key, arr, metricMode } = entry
       const numericArr = arr.map((value) => Number(value))
       const matrixKey = resolveImportMatrixKey(key, numericArr, frame.data)
       if (!matrixKey) return
+      if (metricMode === 'calibrated-export') {
+        frame.data[matrixKey] = buildCalibratedImportItem(row, matrixKey, entry)
+        return
+      }
       const matrixSize = inferExportMatrixSize(matrixKey, numericArr)
       const matrixItem = {
         arr: numericArr,

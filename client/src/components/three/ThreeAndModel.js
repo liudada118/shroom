@@ -14,7 +14,8 @@ import {
 } from "../../util/util";
 import gsap from "gsap";
 import { pageContext } from "../../page/test/Test";
-import { jetWhite3, lineInterp, beginDynamicColorFrame, setDynamicGammaColorEnabled } from "../../assets/util/line";
+import { jetWhite3, beginDynamicColorFrame, setDynamicGammaColorEnabled } from "../../assets/util/line";
+import { interpolatePressureDisplay as lineInterp } from "../../util/pressureDisplayInterpolation";
 import { useEquipStore } from "../../store/equipStore";
 import { Scheduler } from "../../scheduler/scheduler";
 import { applyZoomBounds, animateCameraZoom, bindZoomValueSync, getZoomValueFromCamera } from "../../util/threeZoom";
@@ -674,7 +675,7 @@ const Canvas =
             const { colorLimit, height, autoColor, mode } = getThreeDisplaySettings(store)
             const colorScope = `bed-${mode}`
             setDynamicGammaColorEnabled(Boolean(autoColor), colorScope)
-            beginDynamicColorFrame(props.metricData?.current?.adc?.bed, colorLimit, colorScope)
+            beginDynamicColorFrame(props.metricData?.current?.pressure?.bed, colorLimit, colorScope)
             const numParticles = AMOUNTX * AMOUNTY;
             const positions = new Float32Array(numParticles * 3);
             const colors = new Float32Array(numParticles * 3);
@@ -682,8 +683,10 @@ const Canvas =
             // let ndata1 = pageRef.current.equipStatus.data.length == 4096 ?pageRef.current.equipStatus.data : new Array(4096).fill(0)
             // let ndata1 = getStatus()
           
-            const metricMode = 'adc'
-            let ndata1 = props.metricData?.current?.adc?.bed || new Array(1024).fill(0)
+            const metricMode = 'pressure'
+            let ndata1 = props.metricData?.current?.pressure?.bed
+            particles.material.opacity = Array.isArray(ndata1) && ndata1.some(Number.isFinite) ? 1 : 0
+            if (!Array.isArray(ndata1) || ndata1.length !== sitnum1 * sitnum2) return
             // console.log(ndata1)
             // if (props.type) {
 

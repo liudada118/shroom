@@ -14,7 +14,8 @@ import {
 } from "../../util/util";
 import gsap from "gsap";
 import { pageContext } from "../../page/test/Test";
-import { jetWhite3, lineInterp, beginDynamicColorFrame, setDynamicGammaColorEnabled } from "../../assets/util/line";
+import { jetWhite3, beginDynamicColorFrame, setDynamicGammaColorEnabled } from "../../assets/util/line";
+import { interpolatePressureDisplay as lineInterp } from "../../util/pressureDisplayInterpolation";
 import { getDisplayType, useEquipStore } from "../../store/equipStore";
 import { useWhyReRender } from "../../hooks/useWindowsize";
 import { applyZoomBounds, animateCameraZoom, bindZoomValueSync, getZoomValueFromCamera } from "../../util/threeZoom";
@@ -961,16 +962,18 @@ const Canvas =
 
             // const {back , sit} = props.sitData.current
 
-            const metricMode = 'adc'
-            const metricData = props.metricData?.current?.adc || {}
+            const metricMode = 'pressure'
+            const metricData = props.metricData?.current?.pressure || {}
             const data = {
-                back: metricData.back || new Array(4096).fill(0),
-                sit: metricData.sit || new Array(4096).fill(0),
+                back: metricData.back || new Array(4096).fill(null),
+                sit: metricData.sit || new Array(4096).fill(null),
             }
 
 
             Object.keys(allConfig).forEach((key) => {
                 const obj = allConfig[key]
+                const points = pointGroup.children.find(child => child.name === obj.name)
+                if (points) points.material.opacity = data[obj.name].some(Number.isFinite) ? 1 : 0
                 sitRenew(obj.dataConfig, obj.name, data[obj.name], smoothBig[obj.name]);
             })
             // animationRequestId =requestAnimationFrame(animate);

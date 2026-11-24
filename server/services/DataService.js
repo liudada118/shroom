@@ -9,6 +9,7 @@ const constantObj = require('../../util/config')
 const { state, resetPlaybackState } = require('../state')
 const { broadcast } = require('../websocket')
 const { getCalibrationRuntime } = require('../../util/calibrationRuntime')
+const { FULL_BACKREST_DISPLAY_LAYOUT } = require('../../util/fullAlgorithmProcessor')
 const {
   DEFAULT_FRAME_PROCESSING_CONFIG,
   normalizeFrameProcessingConfig,
@@ -133,9 +134,9 @@ function loadPersistedDataDirection() {
     const persistedDirection = payload.dataDirection || payload
     if (persistedDirection?.byKey && typeof persistedDirection.byKey === 'object') {
       Object.keys(persistedDirection.byKey).forEach((key) => {
-        if (shouldMigrateLegacySeatDirection(key, persistedDirection.byKey[key])) {
+        if (key !== 'endi-sit' && shouldMigrateLegacySeatDirection(key, persistedDirection.byKey[key])) {
           persistedDirection.byKey[key] = { left: true, up: true, rotateDegree: DEFAULT_SIT_ROTATE_DEGREE }
-        } else if (shouldMigrateLegacyBackDirection(key, persistedDirection.byKey[key])) {
+        } else if (key !== 'endi-back' && shouldMigrateLegacyBackDirection(key, persistedDirection.byKey[key])) {
           persistedDirection.byKey[key] = { left: false, up: true, rotateDegree: 0 }
         }
       })
@@ -350,14 +351,26 @@ function buildProcessedFrame(frame, processingConfig = getActiveFrameProcessingC
 
 function getFullAlgorithmInput(key, item = {}, zeroState = {}) {
   if (key !== 'endi-sit' && key !== 'endi-back') return {}
+  const direction = item.dataDirection ? normalizeDataDirection(item.dataDirection) : getDirectionForKey(state.dataDirection, key)
+  const baseline = DEFAULT_DATA_DIRECTION.byKey[key]
+  // The canonical matrix already uses this sensor's default display pose.
+  const displayInput = {
+    ...(key === 'endi-back' ? { backrestDisplayLayout: FULL_BACKREST_DISPLAY_LAYOUT } : {}),
+    seatDisplayDirection: {
+      left: direction.left === baseline.left,
+      up: direction.up === baseline.up,
+      rotateDegree: normalizeRotateDegree(direction.rotateDegree - baseline.rotateDegree),
+    },
+  }
   const raw = item.algorithmRawSourceFrame || item.algorithmRawFrame
   if (!Array.isArray(raw) || raw.length !== 1024) {
-    return { algorithmRawFrame: null, algorithmInputError: 'raw_adc_unavailable' }
+    return { ...displayInput, algorithmRawFrame: null, algorithmInputError: 'raw_adc_unavailable' }
   }
   const shortKey = key.split('-')[1]
-  const baseline = zeroState.algorithmRawData?.[key] || zeroState.algorithmRawData?.[shortKey]
-  if (zeroState.enabled && (!Array.isArray(baseline) || baseline.length !== raw.length)) {
+  const zeroBaseline = zeroState.algorithmRawData?.[key] || zeroState.algorithmRawData?.[shortKey]
+  if (zeroState.enabled && (!Array.isArray(zeroBaseline) || zeroBaseline.length !== raw.length)) {
     return {
+      ...displayInput,
       algorithmRawSourceFrame: [...raw],
       algorithmRawFrame: null,
       algorithmInputError: 'zero_baseline_requires_raw_recapture',
@@ -366,6 +379,7 @@ function getFullAlgorithmInput(key, item = {}, zeroState = {}) {
   const timestamp = Number(item.rawFrame?.received_at ?? item.algorithmTimestampMs ?? item.stamp)
   if (!Number.isFinite(timestamp)) {
     return {
+      ...displayInput,
       algorithmRawSourceFrame: [...raw],
       algorithmRawFrame: null,
       algorithmInputError: 'explicit_timestamp_required',
@@ -377,9 +391,10 @@ function getFullAlgorithmInput(key, item = {}, zeroState = {}) {
   const device = `${port || key}:${mac}:${item.algorithmStreamStartedAt || 0}`
   const zeroIdentity = zeroState.enabled ? `zero-${zeroState.zeroTime || 0}` : 'raw'
   return {
+    ...displayInput,
     algorithmRawSourceFrame: [...raw],
     algorithmRawFrame: zeroState.enabled
-      ? raw.map((value, index) => Math.max(0, value - Number(baseline[index] || 0)))
+      ? raw.map((value, index) => Math.max(0, value - Number(zeroBaseline[index] || 0)))
       : [...raw],
     algorithmTimestampMs: timestampMs,
     algorithmFrameId: item.rawFrame?.frame_id ?? timestampMs,
