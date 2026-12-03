@@ -361,7 +361,7 @@ export class BrushManager {
 
     _formatRangeLabel(range) {
         const matrix = this._getRangeMatrixRect(range);
-        if (!matrix) return '拖拽中';
+        if (!matrix) return tr('dragging');
         const width = matrix.xEnd - matrix.xStart;
         const height = matrix.yEnd - matrix.yStart;
         return `X ${matrix.xStart}-${matrix.xEnd} / Y ${matrix.yStart}-${matrix.yEnd} · ${width} x ${height}`;

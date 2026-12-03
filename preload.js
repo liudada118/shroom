@@ -15,6 +15,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 选择文件夹对话框
   selectFolder: () => ipcRenderer.invoke('select-folder'),
 
+  // 选择标定文件对话框
+  selectCalibrationFile: () => ipcRenderer.invoke('select-calibration-file'),
+
   // 打开文件
   openPath: (filePath) => ipcRenderer.invoke('open-path', filePath),
 

@@ -176,12 +176,12 @@ const Title = memo((props) => {
       case 'connecting':
         return t('connecting')
       case 'rescanning':
-        return '重新连接中...'
+        return t('reconnecting')
       case 'connected':
         return connectText
       case 'failed':
       case 'deviceError':
-        return '重新连接'
+        return t('reconnect')
       default:
         return connectText
     }

@@ -12,7 +12,7 @@ export const VISUAL_PRESSURE_DEFAULTS = Object.freeze({
   gauss: 2, color: VISUAL_COLOR_SETTING_DEFAULT, filter: 0, height: 80, autoColor: 1,
 })
 const SETTING_KEYS = ['gauss', 'filter', 'height', 'autoColor']
-export const DEFAULT_HEIGHT_SETTING_MAX = 2000
+export const DEFAULT_HEIGHT_SETTING_MAX = 10000
 export const DEFAULT_FILTER_SETTING_MAX = 60
 
 export function normalizeVisualSettingMax(maxValue = {}) {

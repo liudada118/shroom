@@ -757,11 +757,38 @@ async function dbGetData({ db, params }) {
 }
 // ─── [PERF-PLAYBACK-OPT] 结束 ──────────────────────────────────
 
-function getExportKeyLabel(key) {
+// 下载参数与 CSV/XLSX 表头跟随界面语言；默认中文，与历史文件保持一致。
+const EXPORT_FIELD_ENGLISH_TITLES = {
+  timestamp: 'Timestamp',
+  elapsed_seconds: 'Elapsed (s)',
+  max_pressure: 'Max Pressure (N/cm²)',
+  max_pressure_coord: 'Max Pressure Coordinate',
+  avg_pressure: 'Average Pressure (N/cm²)',
+  contact_area: 'Contact Area (cm²)',
+  pressure_data: 'Pressure Data (N/cm²)',
+  point_count: 'Valid Points',
+  total_pressure_n: 'Total Force (N)',
+  real_data: 'Raw ADC Data',
+  matrix_width: 'Matrix Width',
+  matrix_height: 'Matrix Height',
+}
+
+function normalizeExportLanguage(language) {
+  return String(language || '').toLowerCase().startsWith('en') ? 'en' : 'zh'
+}
+
+function getExportFieldTitle(field, language) {
+  return normalizeExportLanguage(language) === 'en'
+    ? (EXPORT_FIELD_ENGLISH_TITLES[field.id] || field.title)
+    : field.title
+}
+
+function getExportKeyLabel(key, language = 'zh') {
   const text = String(key || '').toLowerCase()
-  if (text === 'back' || text.endsWith('-back')) return '靠背'
-  if (text === 'sit' || text.endsWith('-sit')) return '坐垫'
-  return String(key || '数据')
+  const english = normalizeExportLanguage(language) === 'en'
+  if (text === 'back' || text.endsWith('-back')) return english ? 'Back' : '靠背'
+  if (text === 'sit' || text.endsWith('-sit')) return english ? 'Seat' : '坐垫'
+  return String(key || (english ? 'Data' : '数据'))
 }
 
 function getExportKeyFieldId(key, field) {
@@ -794,25 +821,34 @@ function formatExportDecimal(value, digits = 3) {
 }
 
 function buildSingleKeyExportHeaders(key, options = {}) {
-  const { suffix = '', labelSuffix = '' } = options
-  const label = `${getExportKeyLabel(key)}${labelSuffix}`
+  const { suffix = '', selectionIndex = 0, language = 'zh' } = options
+  const english = normalizeExportLanguage(language) === 'en'
+  const baseLabel = getExportKeyLabel(key, language)
+  const label = selectionIndex > 0
+    ? `${baseLabel}${english ? ` Selection ${selectionIndex}` : `框选${selectionIndex}`}`
+    : baseLabel
   const idPrefix = suffix ? `${key}_${suffix}` : key
   const fields = suffix ? EXPORT_BASE_FIELDS : [...EXPORT_BASE_FIELDS, ...EXPORT_MATRIX_SHAPE_FIELDS]
   return fields.map((field) => ({
     id: getExportKeyFieldId(idPrefix, field.id),
-    title: `${label}${field.title}`,
+    title: `${label}${english ? ' ' : ''}${getExportFieldTitle(field, language)}`,
   }))
 }
 
-function buildExportHeadersForKeys(keys, selectionMap = {}) {
-  const headers = [...EXPORT_FIXED_FIELDS]
+function buildExportHeadersForKeys(keys, selectionMap = {}, options = {}) {
+  const { language = 'zh' } = options
+  const headers = [...EXPORT_FIXED_FIELDS].map((field) => ({
+    id: field.id,
+    title: getExportFieldTitle(field, language),
+  }))
   sortExportKeys(keys).forEach((key) => {
-    headers.push(...buildSingleKeyExportHeaders(key))
+    headers.push(...buildSingleKeyExportHeaders(key, { language }))
     const selectionCount = Math.min(4, Math.max(0, Number(selectionMap[key] || 0)))
     for (let index = 1; index <= selectionCount; index++) {
       headers.push(...buildSingleKeyExportHeaders(key, {
         suffix: `selection_${index}`,
-        labelSuffix: `框选${index}`,
+        selectionIndex: index,
+        language,
       }))
     }
   })
@@ -824,7 +860,7 @@ function normalizeExportOptions(options = {}) {
   const fields = Array.isArray(options.fields)
     ? options.fields.map((field) => String(field || '').trim()).filter(Boolean)
     : []
-  return { format, fields }
+  return { format, fields, language: normalizeExportLanguage(options.language) }
 }
 
 function filterExportHeaders(headers, fields) {
@@ -873,10 +909,11 @@ async function writeXlsxFile(filePath, headers, records) {
   XLSX.writeFile(workbook, filePath, { bookType: 'xlsx' })
 }
 
-async function getExportFieldOptions() {
+async function getExportFieldOptions({ exportOptions = {} } = {}) {
+  const language = normalizeExportLanguage(exportOptions.language)
   const headers = [...EXPORT_FIXED_FIELDS, ...EXPORT_BASE_FIELDS, ...EXPORT_MATRIX_SHAPE_FIELDS]
   return {
-    fields: headers.map((header) => ({ value: header.id, label: header.title })),
+    fields: headers.map((header) => ({ value: header.id, label: getExportFieldTitle(header, language) })),
     defaultFields: headers.map((header) => header.id),
   }
 }
@@ -1146,7 +1183,7 @@ function dbload(db, param, file, isPackaged, selectJson, customDownloadPath, dat
         const csvBaseName = buildCsvBaseName(file)
         const fileExt = normalizedExportOptions.format === 'xlsx' ? 'xlsx' : 'csv'
         const exportFilePath = path.join(csvPath, `${csvBaseName}_${safeName}.${fileExt}`)
-        const headers = filterExportHeaders(buildExportHeadersForKeys(keyArr, selectionCountMap), normalizedExportOptions.fields)
+        const headers = filterExportHeaders(buildExportHeadersForKeys(keyArr, selectionCountMap, { language: normalizedExportOptions.language }), normalizedExportOptions.fields)
         const records = [...csvDataRows]
         if (normalizedExportOptions.format === 'xlsx') {
           await writeXlsxFile(exportFilePath, headers, records)

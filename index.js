@@ -382,6 +382,16 @@ app.whenReady().then(async () => {
     return result.filePaths[0]
   })
 
+  ipcMain.handle('select-calibration-file', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openFile'],
+      title: '选择标定文件',
+      filters: [{ name: 'Calibration JS', extensions: ['js'] }],
+    })
+    if (result.canceled) return null
+    return result.filePaths[0]
+  })
+
   ipcMain.handle('open-path', async (event, filePath) => {
     return shell.openPath(filePath)
   })

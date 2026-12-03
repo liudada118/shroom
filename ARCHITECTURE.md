@@ -1,6 +1,6 @@
 # 架构文档
 
-> 本文档由 Manus 自动生成和维护。最后更新于：2026-11-19
+> 本文档由 Manus 自动生成和维护。最后更新于：2026-12-02
 
 ## 1. 项目概述
 
@@ -382,7 +382,7 @@ graph TD
 28. **压强/压力统一计量模式**
     - 可视化图表固定显示总压力曲线（N）。对比汇总、采集导出和报告固定显示标定压强（N/cm²）、总力（N）与受压面积（cm²）。
     - `util/pressureFrameProcessor.js` 是实时、采集、回放与导出的标准入口。当前坐垫 `endi-sit` 与靠背 `endi-back` 使用外置 V2.12.0 内核。`SerialManager` 在线序和插值前保存 `algorithmRawFrame` 原始1024字节，内核解码为坐垫23×23和靠背32×25，执行面积与总力识别。应用将原生输出映射为坐垫宽46、高46及靠背宽50、高64的公共矩阵，尺寸由 `matrixMeta` 传递。
-    - `calibrationRuntime.js` 在开发目录 `calibration/`、安装目录 `resources/calibration/` 中查找唯一的 `seatBackrestPressure*.js`，保留原文件名；无匹配或多个匹配均报错。`seatBackrestSession.js` 使用附件原生 `createSensorSession().update/reset`，保留每设备连续识别状态和显式时间保护。算法参数采用文件默认值，应用不改写公式或校验白名单。旧V2.11适配只用于显式历史诊断，不参与默认加载或打包。
+    - `calibrationRuntime.js` 按优先级查找唯一的 `seatBackrestPressure*.js`：`PRESSURE_FORMULA_DIR`（部署/测试覆盖）→ 用户数据目录 `userData/calibration/`（界面导入，存在文件时优先）→ 开发目录 `calibration/` 或安装目录 `resources/calibration/`；保留原文件名，无匹配或多个匹配均报错。`seatBackrestSession.js` 使用附件原生 `createSensorSession().update/reset`，保留每设备连续识别状态和显式时间保护。算法参数采用文件默认值，应用不改写公式或校验白名单。旧V2.11适配只用于显式历史诊断，不参与默认加载或打包。
     - 串口矩阵在线序转换和 Endi 插值后保持 ADC 原值，靠背不再应用专属乘数。`pressure_config.json` 仅保留公式文件及 profile，旧 `backValueMultiplier` 在后端、前端和 SDK 配置归一化时被丢弃，不能影响实时、采集、回放或导出结果。
     - 总力/面积的置零在原生1024字节输入层执行：`/setZeroBaseline` 拍摄 `zeroState.algorithmRawData`，逐点减基线并下限钳零，附件内部补偿和过滤保持原样。显示输入独立保留去皮前 `algorithmRawSourceFrame`，`arr/rawAdcArr` 只解码、插值及方向变换；`calibrationAdcArr` 与原附件输出仅供诊断。旧显示域基线不能代替原生基线；缺失时总力/面积明确不可用，原始ADC仍可独立显示。
     - 总压力和接触面积分别使用附件完整算法的 `forceMetrics.forceN`、`areaMetrics.areaCm2`，既有换算压强按 `P(kPa)=10×F(N)/A(cm²)`。2026-11-17起，可视化图表的点数、最大压强和平均压强直接使用同帧算法 `pressureMetrics`：点数优先 `pointPressureCount`、兼容 `validCount`；最大为 `maxPressureKPa`；平均为 `avgPressureKPa`，不以10F/A代替算法平均，不做旧版最大值倍率。总力和面积也不通过固定格面积或逐点积分重建。
@@ -408,7 +408,7 @@ graph TD
 
 完整接口为 `calculateSensorSequence(frames, sensorType, options)`，每帧提供 `{raw:1024字节, timestampMs}` 或原生 `{physical, timestampMs}`。实时附件接口为 `createSensorSession(...).update(frame)`，应用与SDK继续提供兼容的 `process(frame)`。SDK可脱离后端调用完整序列；只有显示ADC的矩阵工具标为 `matrix-only`，总力与面积为null。浏览器消费后端完整输出，不复刻完整力/面积模型。
 
-安装包通过 `extraResources` 把 `calibration/seatBackrestPressure*.js` 放在 `app.asar` 外。以后退出程序，将 `resources/calibration/` 内旧JS移走，放入新的同前缀JS（仅保留一个），重启即可；文件名保留版本号，无需修改配置、接口调用或重新打包。开发目录同理。文件需要保留V2.12的CommonJS导出、两种传感器几何定义和原生会话接口，具体曲线、阈值、标定表与版本可以更新；接口或几何改变需要相应适配。程序还支持检测运行时文件变化，但推荐退出后替换，避免中断正在采集的连续识别状态。`PRESSURE_FORMULA_DIR` / `PRESSURE_FORMULA_PATH` 可用于部署覆盖与测试。SHA只记录溯源，不限制可替换版本。
+安装包通过 `extraResources` 把 `calibration/seatBackrestPressure*.js` 放在 `app.asar` 外。以后退出程序，将 `resources/calibration/` 内旧JS移走，放入新的同前缀JS（仅保留一个），重启即可；文件名保留版本号，无需修改配置、接口调用或重新打包。开发目录同理。2026-12-02 起也可在 MAC 设置页直接“选择标定文件”：主进程打开 .js 文件对话框，后端校验契约后复制到 `userData/calibration/`，旧文件移入同目录 `backups/<时间戳>/`，无需重启即可用于后续采集；`perMachine` 安装时用户目录可写，不依赖 `Program Files` 权限。删除 `userData/calibration/` 内的文件即回落到安装包自带标定。文件需要保留V2.12的CommonJS导出、两种传感器几何定义和原生会话接口，具体曲线、阈值、标定表与版本可以更新；接口或几何改变需要相应适配。程序还支持检测运行时文件变化，但推荐退出后替换，避免中断正在采集的连续识别状态。`PRESSURE_FORMULA_DIR` / `PRESSURE_FORMULA_PATH` 可用于部署覆盖与测试。SHA只记录溯源，不限制可替换版本。
 
 2026-11-16验证：125项相关回归与前端生产构建通过；使用真实Electron Windows `--dir`产物从 `app.asar` 内加载运行时，替换外置原名文件为模拟后续版本后，总力及换算压强随新实现变化，原始ADC与 `app.asar` 哈希保持不变，验证结束恢复原样V2.12.0文件。此项验证未连接传感器硬件。
 
@@ -676,6 +676,20 @@ N > 300：P_i = 2.2 × F(x_i)
 | 2026-11-19 | 靠背竖向布局与可视化复位 | 靠背实时和新采集采用宽50、高64并按横轴左右翻转，压强默认过滤为0，3D逐帧显示 |
 | 2026-11-19 | 历史靠背方向 | 旧横向矩阵统一以宽50、高64回放和导出，压强、ADC、峰值与框选坐标同步转换 |
 | 2026-11-19 | Windows 1.1.2 发布构建 | 软件界面、应用清单和 x64 NSIS 安装包使用同一版本，包含靠背回放和 CSV 坐标修复 |
+| 2026-12-01 | 历史抽屉工具栏布局与对比加载反馈 | 对比方式切换独占一行，页签和操作按钮不再逐字换行或被裁切，窄窗口下操作按钮整组换到页签上方；开始对比显示加载提示并防止重复点击 |
+| 2026-12-01 | 英文界面补齐 | 报告页、对比页、标题栏连接按钮、设备密钥页和框选提示的硬编码中文改为随界面语言切换，修正「时间点 A/B」乱码 |
+| 2026-12-01 | 安装包可选安装路径 | NSIS 改为非一键安装并允许选择安装目录，与 Shroom 的另一版本保持一致 |
+| 2026-12-02 | 1.1.3 发布构建 | 版本升至 1.1.3，前端按新版本重建，清理累积的旧构建产物，生成 x64 NSIS 安装包 |
+| 2026-12-02 | 下载对话框与 CSV 表头国际化 | 英文界面下下载参数选择、字段选项和导出的 CSV/XLSX 表头均显示英文，中文保持不变 |
+| 2026-12-02 | MAC 设置页标定文件选择 | 在设备密钥配置页显示当前标定文件、算法版本与路径，可从本地选择 .js 导入并立即生效 |
+| 2026-12-02 | 1.1.4 发布构建 | 版本升至 1.1.4，包含下载对话框/CSV 表头国际化与 MAC 设置页标定文件导入，生成 x64 NSIS 安装包 |
+| 2026-12-02 | 标题栏版本记录 | 标题栏新增“版本记录”入口，弹窗按时间线展示各版本日期与中英文更新内容，当前版本高亮 |
+| 2026-12-02 | 1.1.5 发布构建 | 版本升至 1.1.5，包含标题栏版本记录，重建前端并生成 x64 NSIS 安装包 |
+| 2026-12-02 | 3D 点面高度修复 | 标定压强模式下恢复 3D 点图高度，高度系数不再复用原始 ADC 的 0.02 |
+| 2026-12-02 | 1.1.6 发布构建 | 版本升至 1.1.6，包含 3D 点面高度修复，并恢复 1.1.3～1.1.5 安装包中缺失的标题栏 Logo 与回放卡片背景图 |
+| 2026-12-02 | 版本记录改为随包 Markdown | 标题栏版本记录入口移除，更新记录改由项目根目录 `版本更新记录.md` 维护，并通过 `extraFiles` 安装到软件安装目录 |
+| 2026-12-02 | 高度调节上限 10000 | 3D 点图“高度调节”最大值由 2000 提高到 10000，前后端上限同步 |
+| 2026-12-02 | 1.1.7 发布构建 | 版本升至 1.1.7，包含上述两项改动，生成 x64 NSIS 安装包 |
 
 ## 9. 更新日志
 
@@ -867,6 +881,23 @@ N > 300：P_i = 2.2 × F(x_i)
 | 2026-11-19 | 修复缺陷 | 校正靠背矩阵宽高、头部位置及左右轴，恢复压强显示的默认过滤值，移除可视化跨帧平滑 |
 | 2026-11-19 | 修复缺陷 | 旧版靠背记录回放和导出为宽50、高64，镜像方向、峰值和框选与竖向格子一致 |
 | 2026-11-19 | 配置变更 | 根包和 npm 锁文件应用版本升为1.1.2，构建 Windows x64 安装包 |
+| 2026-12-01 | 修复缺陷 | 英文界面补齐：`CopReport.js` 新增 `REPORT_COPY`/`useReportCopy`（约 100 条文案，中文逐字保持原样）；`NumThresContrast.js`、`ContrastHeatmap.js` 的状态卡、对比模式、洞察、后端预警、回放面板和 aria-label 改走 `CONTRAST_COPY`，修复「时间点 A/B」乱码；`Title.js` 连接按钮、`MacConfig.js` 校验消息、`newSelecttBox.js` 拖动提示、`useMatrixData.js` 设备异常提示改用文案；`App.js` 新增 `loading`/`reconnect`/`dragging`/`deviceDataErrorReconnect`。以固定数据模拟后端，在英文界面走访主界面、各工具、历史抽屉、对比两种模式、报告、设备密钥页共 47 屏，除界面上无入口的 `/addMac` 旧页外无中文残留；中文界面文案与修改前一致；生产构建通过 |
+| 2026-12-01 | 配置变更 | `package.json` 新增 `nsis` 配置：`oneClick=false`、`perMachine=true`、`allowElevation=true`、`allowToChangeInstallationDirectory=true`，安装图标复用 `logo.ico`，快捷方式名 `SHROOM-SEAT`；测试构建输出到临时目录，日志确认使用该配置，`resources/calibration` 与 `resources/db` 仍外置于 `app.asar` |
+| 2026-12-02 | 配置变更 | 应用版本升至 1.1.3（根 `package.json` 与 `package-lock.json` 根条目），重建前端并同步 `build/`；`build/assets` 中 88 个不再被 `index.html` 引用的历史构建产物移出（约 203 MB，暂存于系统临时目录），`app.asar` 由 456 MB 降至 254 MB，NSIS 安装包由 257 MB 降至 214 MB；`dist/win-unpacked/SHROOM-SEAT.exe` 文件版本 1.1.3，包内前端仅含当前 `index-B0n0_C2E.js`/`index-CVdD7zmv.css`，`resources/calibration` 与 `resources/db` 保持外置 |
+| 2026-12-02 | 新增功能 | MAC 设置页增加标定文件选择：`MacConfig` 显示当前标定文件、算法版本和路径，点击“选择标定文件”经 `preload.js` 新增的 `selectCalibrationFile`（`index.js` IPC `select-calibration-file`）打开 .js 对话框，POST `/importPressureFormula`；`PressureConfig.importPressureFormulaFile` 校验扩展名、大小（≤10 MB）和 V2.12 契约后复制到可写标定目录，旧文件移入 `backups/<时间戳>/`，同名文件先备份再替换。`calibrationRuntime` 增加 `userData/calibration` 优先目录与 `getWritableCalibrationDirectory`，避免 `perMachine` 安装写入 Program Files 受限。验证：临时目录测试导入、第二次导入备份、非 JS/目录/缺失/接口不兼容四类拒绝；中英文界面显示与导入请求均正确；前端生产构建通过 |
+| 2026-12-02 | 功能调整 | 下载参数与导出表头国际化：`util/db.js` 新增 `EXPORT_FIELD_ENGLISH_TITLES`、`normalizeExportLanguage`、`getExportFieldTitle`，`getExportKeyLabel`/`buildSingleKeyExportHeaders`/`buildExportHeadersForKeys`/`normalizeExportOptions` 支持语言参数（英文用 `Back`/`Seat`/`Selection N` 与带空格拼接），`getExportFieldOptions` 按 `exportOptions.language` 返回对应字段名；`ColAndHistory` 在 `/downloadFields` 与 `/download` 请求的 `exportOptions` 中带上 `i18n.language`。中文输出与修改前逐字一致，英文 CSV 表头无中文；`test/forceAreaExport.test.js` 6 项通过，前端生产构建通过；对比页导出表头本身为英文字段名，未改动 |
+| 2026-12-01 | 修复缺陷 | 修复历史数据抽屉对比模式下中英文工具栏拥挤：`ColAndHistory` 把「跨记录/同记录时间」切换移到页签行下方的 `.contrastModeBar` 独立一行，`.navTitle` 改为 `wrap-reverse` 整组换行并禁止文字折行；1366 宽英文界面不再裁掉「Start Compare / Cancel」。`startContrast` 增加 `message.loading` 提示、按钮置灰防重复请求，取消后丢弃迟到的响应；新增文案 `compareLoading`。无头浏览器在 2560/1920/1366/1280/1024 宽、中英文下验证无换行无裁切，生产构建通过；未改后端，`/getContrastData`、`/copReportData` 一次返回全部帧的容量问题尚未处理 |
+
+| 2026-12-02 | 新增功能 | 参照 shroom1.0 增加版本记录：新增 `client/src/components/title/VersionHistory.js` 与 `VersionHistory.scss`，在 `Title.js` 右侧渲染 `v{APP_VERSION}` 按钮，点击弹出深色 antd Timeline，按版本倒序列出 1.1.0～1.1.5（含 endi1.0.x）的日期和中英文变更，当前版本用绿色 Rocket 节点和“当前版本/Current”标签标记，文案随界面语言切换。应用版本升至 1.1.5（根 `package.json` 与 `package-lock.json` 根条目），重建并同步 `build/`，`build/assets` 仅保留 `index-q9T-StsH.js`/`index-Cjcymoz5.css`；`dist/SHROOM-SEAT Setup 1.1.5.exe` 约 214 MB，`win-unpacked/SHROOM-SEAT.exe` 文件版本 1.1.5，`app.asar` 内版本 1.1.5，`resources/calibration` 仍外置。无头 Edge 在 1920/1366 宽、中英文下验证弹窗内容与当前版本标记 |
+
+| 2026-12-02 | 修复缺陷 | 修复 3D 点图高度消失：1.1.2 起 3D 显示从原始 ADC 改回标定压强（N/cm²），但 `getThreeDisplaySettings` 仍沿用 ADC 的 0.02 高度系数；压强值约为 ADC 的 1/40，点面高度被压缩约 50 倍。改为直接使用“高度调节”值（与 1.1.1 压强模式一致），V2/CanvasMemo/ThreeAndModel/V1 四个渲染器同步恢复。按最新历史帧峰值验算：坐垫 0.52 → 26.1、靠背 0.12 → 6.2，接近 1.1.1 ADC 模式的 22.2/9.6；前端生产构建通过。视觉确认仍需设备或回放验证 |
+
+| 2026-12-02 | 配置变更 | 应用版本升至 1.1.6（根 `package.json` 与 `package-lock.json` 根条目），`VersionHistory` 增加 1.1.6 条目，重建并同步 `build/`，生成 `dist/SHROOM-SEAT Setup 1.1.6.exe`（约 215 MB）；`win-unpacked/SHROOM-SEAT.exe` 文件版本 1.1.6，`app.asar` 内版本 1.1.6，`resources/calibration` 保持外置 |
+| 2026-12-02 | 修复缺陷 | 修复安装包缺图：1.1.3～1.1.5 清理 `build/assets` 时只按 `index.html` 的引用判断是否过期，把由 JS 引用的 `shroom-aanjNhJv.png`（标题栏 Logo）和 `history-BJS5qftU.png`（回放卡片背景）一并移出，解包三个安装包确认均缺这两张图，1.1.2 正常。1.1.6 仅移出旧的 `index-*.js`，包内 `build/assets` 为 `index-Dm3amwOZ.js`、`index-Cjcymoz5.css` 和两张图片。今后清理构建产物须同时保留当前 JS/CSS 中引用的资源 |
+
+| 2026-12-02 | 功能调整 | 版本记录不再显示在界面：`Title.js` 移除 `VersionHistory` 引用与渲染，`VersionHistory.js`/`.scss` 移出源码（暂存系统临时目录）；新增项目根目录 `版本更新记录.md`（v1.1.7～endi1.0.0，含 1.1.6 恢复图片说明），`package.json` 新增 `build.extraFiles` 将其复制到安装目录与 `SHROOM-SEAT.exe` 同级。软件版本号仍由 `ViewSetting` 中的 `APP_VERSION` 显示 |
+| 2026-12-02 | 配置变更 | 3D“高度调节”上限提升到 10000：`visualSettingStorage.DEFAULT_HEIGHT_SETTING_MAX`、`assets/util/constant.js` 的 `maxObj`、`SystemSetting` 兜底 `maxObj`（改引用常量）、后端 `routes.js` `VISUAL_SETTING_MAXIMUMS.height` 同步为 10000。`/getSystem` 返回的上限与前端 `normalizeVisualSettingMax` 一致，已保存的 2000 以上高度值不再被截断。断言：旧上限 2000 被提升到 10000，8000 保留，15000 截断为 10000 |
+| 2026-12-02 | 配置变更 | 应用版本升至 1.1.7（根 `package.json` 与 `package-lock.json` 根条目），重建并同步 `build/`；清理构建产物时同时检查 `index.html` 与当前 JS/CSS 的引用，仅移出旧 `index-*.js/css`，两张图片保留 |
 
 *变更类型：`新增功能` / `优化重构` / `修复缺陷` / `配置变更` / `文档更新` / `依赖升级` / `初始化`*
 

@@ -111,6 +111,30 @@ const CONTRAST_COPY = {
         rate: '变化率',
         timeA: 'A 时间',
         timeB: 'B 时间',
+        modeTimePoint: '同记录时间点对比',
+        modeRecordPair: '跨记录对比',
+        modeFrameByFrame: '逐帧对比',
+        timePointA: '时间点 A',
+        timePointB: '时间点 B',
+        statusCurrent: '当前对比',
+        statusRunning: '进行中',
+        statusMode: '对比模式',
+        statusAlign: '对齐方式',
+        alignTimePoint: '同记录时间点',
+        alignDirection: '方向/进度对齐',
+        alignFrameIndex: '帧号同步',
+        statusResample: '重采样',
+        resampleOn: '已启用',
+        resampleOff: '未启用',
+        padHoldLast: '短数据保持末帧',
+        padNone: '无需补帧',
+        insightTitle: '数据洞察',
+        insightText: 'B 相比 A：{{press}}，{{area}}',
+        compareObject: '对比对象',
+        playbackTitle: '数据对比回放',
+        expandPlayback: '放大播放控制',
+        frameCountMismatch: '两组数据帧数不同，播放时按帧号同步，较短数据保持末帧。',
+        warningSeparator: '；',
     },
     en: {
         metrics: {
@@ -203,7 +227,36 @@ const CONTRAST_COPY = {
         rate: 'Rate',
         timeA: 'A Time',
         timeB: 'B Time',
+        modeTimePoint: 'Same record',
+        modeRecordPair: 'Cross-record comparison',
+        modeFrameByFrame: 'Frame by frame',
+        timePointA: 'Time Point A',
+        timePointB: 'Time Point B',
+        statusCurrent: 'Comparison',
+        statusRunning: 'In progress',
+        statusMode: 'Mode',
+        statusAlign: 'Alignment',
+        alignTimePoint: 'Time points',
+        alignDirection: 'Direction / progress',
+        alignFrameIndex: 'By frame number',
+        statusResample: 'Resampling',
+        resampleOn: 'Enabled',
+        resampleOff: 'Disabled',
+        padHoldLast: 'Hold last frame',
+        padNone: 'No padding',
+        insightTitle: 'Insights',
+        insightText: 'B vs A: {{press}}; {{area}}',
+        compareObject: 'Compare object',
+        playbackTitle: 'Comparison Playback',
+        expandPlayback: 'Expand playback controls',
+        frameCountMismatch: 'The two records have different frame counts. Playback is synced by frame number and the shorter record holds its last frame.',
+        warningSeparator: ' ',
     },
+}
+
+// 后端目前只返回中文提示；已知的提示在这里映射到文案表，未知的原样显示。
+const BACKEND_WARNING_KEYS = {
+    '两组数据帧数不同，播放时按帧号同步，较短数据保持末帧。': 'frameCountMismatch',
 }
 
 function getFrameByIndex(frames = [], index = 0) {
@@ -939,27 +992,28 @@ export default function NumThresContrast() {
         }
     }
 
-    const modeLabel = isTimePointMode ? (copy.modeTimePoint || '同记录时间点对比') : (copy.modeRecordPair || '逐帧对比')
+    const modeLabel = isTimePointMode ? copy.modeTimePoint : copy.modeFrameByFrame
     const playbackFrameCount = Math.max(leftFrameCount, rightFrameCount)
     const playbackDisplayIndex = Math.max(leftIndex, rightIndex)
     const isPlaybackAtEnd = !isTimePointMode
         && (!leftFrameCount || leftIndex >= leftFrameCount - 1)
         && (!rightFrameCount || rightIndex >= rightFrameCount - 1)
     const statusCards = [
-        { label: '当前对比', value: '进行中', accent: true },
-        { label: '对比模式', value: modeLabel },
-        { label: '采样率', value: `A ${getSampleRateText(leftData, copy)} / B ${getSampleRateText(rightData, copy)}` },
-        { label: '对齐方式', value: isTimePointMode ? '同记录时间点' : '方向/进度对齐' },
-        { label: '重采样', value: leftFrameCount !== rightFrameCount ? '已启用' : '未启用' },
+        { label: copy.statusCurrent, value: copy.statusRunning, accent: true },
+        { label: copy.statusMode, value: modeLabel },
+        { label: copy.sampleRate, value: `A ${getSampleRateText(leftData, copy)} / B ${getSampleRateText(rightData, copy)}` },
+        { label: copy.statusAlign, value: isTimePointMode ? copy.alignTimePoint : copy.alignDirection },
+        { label: copy.statusResample, value: leftFrameCount !== rightFrameCount ? copy.resampleOn : copy.resampleOff },
     ]
-    const insightText = `B 相比 A：${conclusion.pressText}，${conclusion.areaText}`
+    const insightText = fillTemplate(copy.insightText, { press: conclusion.pressText, area: conclusion.areaText })
+    const warningTexts = (contrast?.warnings || []).map((warning) => copy[BACKEND_WARNING_KEYS[warning]] || warning)
 
     const playbackStatusCards = statusCards.map((item, index) => {
         if (index === 3) {
-            return { ...item, value: isTimePointMode ? item.value : '帧号同步' }
+            return { ...item, value: isTimePointMode ? item.value : copy.alignFrameIndex }
         }
         if (index === 4) {
-            return { ...item, value: leftFrameCount !== rightFrameCount ? '短数据保持末帧' : '无需补帧' }
+            return { ...item, value: leftFrameCount !== rightFrameCount ? copy.padHoldLast : copy.padNone }
         }
         return item
     })
@@ -968,12 +1022,12 @@ export default function NumThresContrast() {
         isTimePointMode ? (
             <>
                 <div className="timePointControl">
-                    <span>{copy.timePointA || '鏃堕棿鐐?A'}</span>
+                    <span>{copy.timePointA}</span>
                     <Slider value={leftIndex} onChange={changeTimeIndexA} min={0} max={Math.max(0, leftFrameCount - 1)} step={1} style={{ flex: 1 }} />
                     <strong>{leftIndex + 1}/{leftFrameCount || 0}</strong>
                 </div>
                 <div className="timePointControl">
-                    <span>{copy.timePointB || '鏃堕棿鐐?B'}</span>
+                    <span>{copy.timePointB}</span>
                     <Slider value={rightIndex} onChange={changeTimeIndexB} min={0} max={Math.max(0, rightFrameCount - 1)} step={1} style={{ flex: 1 }} />
                     <strong>{rightIndex + 1}/{rightFrameCount || 0}</strong>
                 </div>
@@ -1052,16 +1106,16 @@ export default function NumThresContrast() {
                 <div className="contrastInsight">
                     <div className="insightIcon">!</div>
                     <div className="insightBody">
-                        <div className="insightTitle">数据洞察</div>
+                        <div className="insightTitle">{copy.insightTitle}</div>
                         <div className="insightText">{insightText}</div>
                     </div>
                     <Button type="primary" size="small" onClick={exportContrastResult}>{copy.exportResult}</Button>
-                    <Button size="small" onClick={exitContrast}>退出对比</Button>
+                    <Button size="small" onClick={exitContrast}>{copy.exit}</Button>
                 </div>
             </div>
 
             <div className="contrastObjectBar">
-                <span>对比对象</span>
+                <span>{copy.compareObject}</span>
                 <Select
                     size="small"
                     value={activeKey}
@@ -1079,7 +1133,7 @@ export default function NumThresContrast() {
                 <div>
                     <div className="contrastTitle">{copy.title}</div>
                     <div className="contrastMeta">
-                        {isTimePointMode ? (copy.modeTimePoint || '同记录时间点对比') : (copy.modeRecordPair || '跨记录对比')} ｜
+                        {isTimePointMode ? copy.modeTimePoint : copy.modeRecordPair} ｜
                         A: {contrast.left?.name || contrast.left?.date} ｜ B: {contrast.right?.name || contrast.right?.date}
                     </div>
                 </div>
@@ -1096,8 +1150,8 @@ export default function NumThresContrast() {
                 </div>
             </div>
 
-            {contrast?.warnings?.length ? (
-                <div className="contrastWarning">{contrast.warnings.join('；')}</div>
+            {warningTexts.length ? (
+                <div className="contrastWarning">{warningTexts.join(copy.warningSeparator)}</div>
             ) : null}
 
             <div className="contrastStatusBar">
@@ -1154,7 +1208,7 @@ export default function NumThresContrast() {
             </div>
 
             <div className={`contrastPlayback ${isTimePointMode ? 'timePointPlayback' : ''}`}>
-                <button className="playbackExpandIcon" type="button" onClick={() => setPlaybackExpanded(true)} aria-label="放大播放控制">⛶</button>
+                <button className="playbackExpandIcon" type="button" onClick={() => setPlaybackExpanded(true)} aria-label={copy.expandPlayback}>⛶</button>
                 {renderPlaybackControls()}
             </div>
 
@@ -1163,7 +1217,7 @@ export default function NumThresContrast() {
                     <div className="contrastPlaybackExpandDialog" onClick={(event) => event.stopPropagation()}>
                         <div className="contrastExpandHeader">
                             <div>
-                                <div className="contrastPanelTitle">数据对比回放</div>
+                                <div className="contrastPanelTitle">{copy.playbackTitle}</div>
                                 <div className="contrastPanelSubtitle">
                                     A {leftIndex + 1}/{leftFrameCount || 0} / B {rightIndex + 1}/{rightFrameCount || 0}
                                 </div>

@@ -67,11 +67,13 @@ export default function ContrastHeatmap(props) {
         bGreater: 'B > A',
         nearlyNoChange: 'Nearly no change',
         bLess: 'B < A',
+        expand: 'Expand heatmap',
     } : {
         diffTitle: 'B-A 差值',
         bGreater: 'B 大于 A',
         nearlyNoChange: '接近无变化',
         bLess: 'B 小于 A',
+        expand: '放大热力图',
     }
     const canvasRef = useRef(null)
     const wrapRef = useRef(null)
@@ -207,7 +209,7 @@ export default function ContrastHeatmap(props) {
                 <div className="contrastPanelTools">
                     <span className="contrastPanelSubtitle">{subtitle}</span>
                     {disableExpand ? null : (
-                        <button className="panelExpandIcon" type="button" onClick={() => setExpanded(true)} aria-label="放大热力图">⛶</button>
+                        <button className="panelExpandIcon" type="button" onClick={() => setExpanded(true)} aria-label={copy.expand}>⛶</button>
                     )}
                 </div>
             </div>

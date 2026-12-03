@@ -31,7 +31,10 @@ export function getThreeDisplaySettings(store) {
   const settings = store.settingValue || {}
   return {
     colorLimit: Math.max(0.001, Math.min(60, Number(settings.color) || 1)),
-    height: (Number(settings.height) || 1) * 0.02,
+    // Calibrated pressure (N/cm²) is about two orders of magnitude smaller than
+    // raw ADC, so the geometry uses the setting directly. Reusing the ADC factor
+    // here flattens the 3D point surface to almost zero height.
+    height: Number(settings.height) || 1,
     filter: Math.max(0, Math.min(60, Number(settings.filter) || 0)),
     gauss: Math.max(0, Math.min(4, Number(settings.gauss) || 0)),
     autoColor: Number(settings.autoColor) > 0 ? 1 : 0,

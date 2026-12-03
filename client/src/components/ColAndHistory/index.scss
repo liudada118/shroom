@@ -163,17 +163,23 @@
 
 .navTitle {
     display: flex;
+    // 放不下时操作按钮整组换到页签上方（wrap-reverse），页签始终贴着列表边框，
+    // 不再出现文字被逐字挤断或按钮被裁掉。
+    flex-wrap: wrap-reverse;
     justify-content: space-between;
     align-items: center;
+    gap: 0.3rem;
 
     .navTitleChange {
         display: flex;
+        flex-shrink: 0;
     }
 
     .navTitleItem {
-        padding: 0.4rem 0.8rem;
+        padding: 0.4rem 0.6rem;
         box-sizing: border-box;
         font-size: 0.875rem;
+        white-space: nowrap;
     }
 
     .onNavItem {
@@ -382,17 +388,26 @@
     opacity: 1;
 }
 
+// 对比方式切换条：位于页签行与列表之间，独占一行，两段等宽
+.contrastModeBar {
+    flex-shrink: 0;
+    padding: 0.4rem 0.8rem;
+    border: 1px solid #3E444C;
+    border-bottom: 0;
+}
+
 .contrastModeSwitch {
     display: flex;
     align-items: center;
     gap: 0.25rem;
     padding: 0.18rem;
-    margin-right: 0.5rem;
     border-radius: 0.45rem;
     background: rgba(20, 26, 32, 0.95);
     border: 1px solid rgba(135, 148, 161, 0.18);
 
     button {
+        flex: 1 1 0;
+        min-width: 0;
         border: 0;
         outline: none;
         color: #9aa8b7;
@@ -400,6 +415,7 @@
         border-radius: 0.36rem;
         padding: 0.28rem 0.55rem;
         font-size: 0.78rem;
+        white-space: nowrap;
         cursor: pointer;
     }
 
@@ -573,13 +589,28 @@
 
     .navOperate {
         display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
         align-items: center;
+        margin-left: auto;
 
         .modalConfirmButton {
             padding: 4px 8px;
             background: #0072EF;
             border-radius: 6px;
             color: #E6EBF0;
+            font-size: 0.875rem;
+            white-space: nowrap;
+        }
+
+        .modalConfirmButton + .modalConfirmButton {
+            margin-left: 0.35rem;
+        }
+
+        // 请求进行中：置灰并禁止重复点击
+        .modalConfirmButtonBusy {
+            opacity: 0.55;
+            pointer-events: none;
         }
 
         .navIconContent {

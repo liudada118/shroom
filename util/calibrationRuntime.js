@@ -14,8 +14,7 @@ const REQUIRED_FUNCTIONS = [
 ]
 const runtimes = new Map()
 
-function getCalibrationDirectory() {
-  if (process.env.PRESSURE_FORMULA_DIR) return path.resolve(process.env.PRESSURE_FORMULA_DIR)
+function getBundledCalibrationDirectory() {
   const packaged = process.env.isPackaged === 'true'
     || ['1', 'true'].includes(process.env.IS_PACKAGED)
     || /\.asar$/i.test(process.env.appPath || '')
@@ -25,6 +24,35 @@ function getCalibrationDirectory() {
     return path.join(resources, 'calibration')
   }
   return path.resolve(__dirname, '..', 'calibration')
+}
+
+// 用户在界面导入的标定文件放在 userData 目录，避免安装目录只读；
+// 只要该目录存在标定文件就优先使用，删除后回落到安装包自带文件。
+function getUserCalibrationDirectory() {
+  const userData = process.env.USER_DATA_PATH
+  return userData ? path.join(userData, 'calibration') : ''
+}
+
+function hasCalibrationFile(directory) {
+  if (!directory) return false
+  try {
+    return fs.readdirSync(directory, { withFileTypes: true })
+      .some((entry) => entry.isFile() && /^seatBackrestPressure.*\.js$/i.test(entry.name))
+  } catch {
+    return false
+  }
+}
+
+function getCalibrationDirectory() {
+  if (process.env.PRESSURE_FORMULA_DIR) return path.resolve(process.env.PRESSURE_FORMULA_DIR)
+  const userDirectory = getUserCalibrationDirectory()
+  if (userDirectory && hasCalibrationFile(userDirectory)) return userDirectory
+  return getBundledCalibrationDirectory()
+}
+
+function getWritableCalibrationDirectory() {
+  if (process.env.PRESSURE_FORMULA_DIR) return path.resolve(process.env.PRESSURE_FORMULA_DIR)
+  return getUserCalibrationDirectory() || getBundledCalibrationDirectory()
 }
 
 function validateCalibrationApi(api, filePath) {
@@ -95,5 +123,6 @@ function getCalibrationRuntime(options = {}) {
 
 module.exports = {
   DEFAULT_CALIBRATION_FILE, DEFAULT_CALIBRATION_PROFILE, CALIBRATION_FILE_PREFIX, CALIBRATION_CONTRACT,
+  getBundledCalibrationDirectory, getUserCalibrationDirectory, getWritableCalibrationDirectory,
   getCalibrationDirectory, getCalibrationRuntime, validateCalibrationApi,
 }

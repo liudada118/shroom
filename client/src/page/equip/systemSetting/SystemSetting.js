@@ -17,6 +17,7 @@ import { getPressureFormulaProfileFromFile, loadPressureRuntimeConfig } from '..
 import { PRESSURE_VISUALIZATION_UNIT } from '../../../util/pressureVisualization';
 import {
     DEFAULT_FILTER_SETTING_MAX,
+    DEFAULT_HEIGHT_SETTING_MAX,
     normalizeVisualSettingDefaults,
     VISUAL_PRESSURE_DEFAULTS,
     VISUAL_COLOR_SETTING_MAX,
@@ -77,7 +78,7 @@ const paramConfig = [
 const fallbackConfig = {
     optimalObj: Object.fromEntries(plainOptions.map(key => [key, { ...VISUAL_PRESSURE_DEFAULTS }])),
     maxObj: Object.fromEntries(plainOptions.map(key => [key, {
-        gauss: 4, color: VISUAL_COLOR_SETTING_MAX, filter: DEFAULT_FILTER_SETTING_MAX, height: 2000, autoColor: 1,
+        gauss: 4, color: VISUAL_COLOR_SETTING_MAX, filter: DEFAULT_FILTER_SETTING_MAX, height: DEFAULT_HEIGHT_SETTING_MAX, autoColor: 1,
     }])),
 };
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Button, Input, message, Spin, Tag } from 'antd'
-import { ArrowLeftOutlined, SaveOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, FolderOpenOutlined, SaveOutlined } from '@ant-design/icons'
 import axios from 'axios'
 import { useTranslation } from 'react-i18next'
 import { localAddress } from '../../../util/constant'
@@ -25,6 +25,23 @@ const MAC_CONFIG_COPY = {
     saveSuccess: (count) => `配置已保存，${count} 个设备已写入本地缓存`,
     saveFailed: '保存失败',
     unknownError: '未知错误',
+    itemFormatError: (n) => `第 ${n} 项格式错误，应为 MAC地址:类型`,
+    itemMacError: (n, mac) => `第 ${n} 项 MAC/Unique ID 格式错误：${mac}`,
+    itemTypeError: (n, type) => `第 ${n} 项设备类型不支持：${type}`,
+    duplicateMac: (mac) => `MAC/Unique ID 重复配置：${mac}`,
+    deviceConfigInvalid: '设备配置有误',
+    verifyFailed: (expected, actual) => `写入验证失败：期望 ${expected} 个，实际 ${actual} 个`,
+    calibrationTitle: '标定文件',
+    calibrationFile: '当前文件',
+    calibrationVersion: '算法版本',
+    calibrationPath: '文件路径',
+    calibrationLoading: '读取标定信息...',
+    selectCalibrationFile: '选择标定文件',
+    calibrationImporting: '正在导入...',
+    calibrationImportSuccess: '标定文件已导入，新的采集将使用该标定',
+    calibrationImportFailed: '标定文件导入失败',
+    calibrationDesktopOnly: '请在桌面应用中选择标定文件',
+    calibrationMissing: '未读取到标定文件信息',
   },
   en: {
     title: 'Device Key Configuration',
@@ -44,6 +61,23 @@ const MAC_CONFIG_COPY = {
     saveSuccess: (count) => `Configuration saved. ${count} device${count === 1 ? '' : 's'} written to local cache.`,
     saveFailed: 'Save failed',
     unknownError: 'Unknown error',
+    itemFormatError: (n) => `Item ${n} has an invalid format. Expected MAC address:type`,
+    itemMacError: (n, mac) => `Item ${n} has an invalid MAC/Unique ID: ${mac}`,
+    itemTypeError: (n, type) => `Item ${n} has an unsupported device type: ${type}`,
+    duplicateMac: (mac) => `Duplicate MAC/Unique ID: ${mac}`,
+    deviceConfigInvalid: 'Invalid device configuration',
+    verifyFailed: (expected, actual) => `Write verification failed: expected ${expected}, found ${actual}`,
+    calibrationTitle: 'Calibration File',
+    calibrationFile: 'Current File',
+    calibrationVersion: 'Algorithm Version',
+    calibrationPath: 'File Path',
+    calibrationLoading: 'Loading calibration info...',
+    selectCalibrationFile: 'Select Calibration File',
+    calibrationImporting: 'Importing...',
+    calibrationImportSuccess: 'Calibration file imported. New acquisitions will use it.',
+    calibrationImportFailed: 'Failed to import calibration file',
+    calibrationDesktopOnly: 'Select a calibration file in the desktop app',
+    calibrationMissing: 'No calibration file information',
   },
 }
 
@@ -69,7 +103,7 @@ function inferDeviceClass(type) {
   return type
 }
 
-function validateConfigString(str) {
+function validateConfigString(str, copy = MAC_CONFIG_COPY.zh) {
   if (!str || !str.trim()) return { devices: [], errors: [] }
 
   const items = str.split(',').map(s => s.trim()).filter(Boolean)
@@ -80,7 +114,7 @@ function validateConfigString(str) {
   items.forEach((item, index) => {
     const lastColon = item.lastIndexOf(':')
     if (lastColon <= 0 || lastColon === item.length - 1) {
-      errors.push(`第 ${index + 1} 项格式错误，应为 MAC地址:类型`)
+      errors.push(copy.itemFormatError(index + 1))
       return
     }
 
@@ -88,15 +122,15 @@ function validateConfigString(str) {
     const type = item.substring(lastColon + 1).trim()
 
     if (!isValidMac(mac)) {
-      errors.push(`第 ${index + 1} 项 MAC/Unique ID 格式错误：${mac}`)
+      errors.push(copy.itemMacError(index + 1, mac))
       return
     }
     if (!SUPPORTED_DEVICE_TYPES.includes(type)) {
-      errors.push(`第 ${index + 1} 项设备类型不支持：${type}`)
+      errors.push(copy.itemTypeError(index + 1, type))
       return
     }
     if (seen.has(mac)) {
-      errors.push(`MAC/Unique ID 重复配置：${mac}`)
+      errors.push(copy.duplicateMac(mac))
       return
     }
 
@@ -134,13 +168,13 @@ export async function hasMacConfig() {
   return config !== null && config.length > 0
 }
 
-async function saveToBackend(devices, retries = 2) {
+async function saveToBackend(devices, copy = MAC_CONFIG_COPY.zh, retries = 2) {
   let lastErr = null
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const saveRes = await axios.post(`${localAddress}/cache/devices/bulk`, { devices }, { timeout: 3000 })
       if (saveRes.data?.code !== 0) {
-        const serverMessage = saveRes.data?.data?.errors?.[0]?.message || saveRes.data?.message || '设备配置有误'
+        const serverMessage = saveRes.data?.data?.errors?.[0]?.message || saveRes.data?.message || copy.deviceConfigInvalid
         lastErr = new Error(serverMessage)
         break
       }
@@ -151,7 +185,7 @@ async function saveToBackend(devices, retries = 2) {
       if (cachedCount >= devices.length) {
         return { success: true, count: cachedCount }
       }
-      lastErr = new Error(`写入验证失败：期望 ${devices.length} 个，实际 ${cachedCount} 个`)
+      lastErr = new Error(copy.verifyFailed(devices.length, cachedCount))
     } catch (err) {
       lastErr = err
       if (attempt < retries) {
@@ -171,6 +205,21 @@ export default function MacConfig({ onBack, showBackButton = Boolean(onBack) }) 
   const [loading, setLoading] = useState(true)
   const [syncStatus, setSyncStatus] = useState(null)
   const [validationErrors, setValidationErrors] = useState([])
+  const [calibration, setCalibration] = useState(null)
+  const [calibrationLoading, setCalibrationLoading] = useState(true)
+  const [calibrationImporting, setCalibrationImporting] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    axios.get(`${localAddress}/getPressureConfig`).then((res) => {
+      if (!cancelled && res.data?.code === 0) setCalibration(res.data.data?.config || null)
+    }).catch((err) => {
+      console.warn('[MacConfig] 读取标定信息失败:', err.message)
+    }).finally(() => {
+      if (!cancelled) setCalibrationLoading(false)
+    })
+    return () => { cancelled = true }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -180,7 +229,7 @@ export default function MacConfig({ onBack, showBackButton = Boolean(onBack) }) 
         const config = await getMacConfig()
         if (!cancelled && config && config.length > 0) {
           const str = configToString(config)
-          const validation = validateConfigString(str)
+          const validation = validateConfigString(str, copy)
           setInputValue(str)
           setParsed(validation.devices)
           setValidationErrors(validation.errors)
@@ -197,15 +246,46 @@ export default function MacConfig({ onBack, showBackButton = Boolean(onBack) }) 
 
   const handleInputChange = (e) => {
     const val = e.target.value
-    const validation = validateConfigString(val)
+    const validation = validateConfigString(val, copy)
     setInputValue(val)
     setParsed(validation.devices)
     setValidationErrors(validation.errors)
     setSyncStatus(null)
   }
 
+  const handleImportCalibration = async () => {
+    const selectCalibrationFile = window.electronAPI?.selectCalibrationFile
+    if (!selectCalibrationFile) {
+      message.info(copy.calibrationDesktopOnly)
+      return
+    }
+    let sourcePath = ''
+    try {
+      sourcePath = await selectCalibrationFile()
+    } catch (err) {
+      message.error(err?.message || copy.calibrationImportFailed)
+      return
+    }
+    if (!sourcePath) return
+
+    setCalibrationImporting(true)
+    try {
+      const res = await axios.post(`${localAddress}/importPressureFormula`, { sourcePath })
+      if (res.data?.code !== 0) {
+        message.error(res.data?.message || copy.calibrationImportFailed)
+        return
+      }
+      setCalibration(res.data.data?.config || null)
+      message.success(copy.calibrationImportSuccess)
+    } catch (err) {
+      message.error(err?.response?.data?.message || err?.message || copy.calibrationImportFailed)
+    } finally {
+      setCalibrationImporting(false)
+    }
+  }
+
   const handleSave = async () => {
-    const validation = validateConfigString(inputValue)
+    const validation = validateConfigString(inputValue, copy)
     setParsed(validation.devices)
     setValidationErrors(validation.errors)
 
@@ -221,7 +301,7 @@ export default function MacConfig({ onBack, showBackButton = Boolean(onBack) }) 
     setSaving(true)
     setSyncStatus(null)
     try {
-      const result = await saveToBackend(validation.devices)
+      const result = await saveToBackend(validation.devices, copy)
       if (result.success) {
         message.success(copy.saveSuccess(result.count))
         setSyncStatus('success')
@@ -313,6 +393,33 @@ export default function MacConfig({ onBack, showBackButton = Boolean(onBack) }) 
             ))}
           </div>
         )}
+
+        <div className="mac-calibration">
+          <div className="mac-calibration-head">
+            <div className="mac-calibration-title">{copy.calibrationTitle}</div>
+            <Button
+              icon={<FolderOpenOutlined />}
+              loading={calibrationImporting}
+              disabled={calibrationLoading}
+              onClick={handleImportCalibration}
+            >
+              {copy.selectCalibrationFile}
+            </Button>
+          </div>
+          {calibrationLoading ? (
+            <div className="mac-calibration-meta">{copy.calibrationLoading}</div>
+          ) : calibration ? (
+            <div className="mac-calibration-meta">
+              <div><span>{copy.calibrationFile}: </span><code>{calibration.pressureFormulaFile || '-'}</code></div>
+              <div><span>{copy.calibrationVersion}: </span><code>{calibration.algorithmVersion || '-'}</code></div>
+              <div className="mac-calibration-path" title={calibration.algorithmPath || ''}>
+                <span>{copy.calibrationPath}: </span><code>{calibration.algorithmPath || '-'}</code>
+              </div>
+            </div>
+          ) : (
+            <div className="mac-calibration-meta">{copy.calibrationMissing}</div>
+          )}
+        </div>
 
         {syncStatus === 'success' && (
           <div className="mac-sync-status success">{copy.syncSuccess}</div>

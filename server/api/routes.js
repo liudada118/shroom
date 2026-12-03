@@ -14,7 +14,7 @@ const { state } = require('../state')
 const { broadcast } = require('../websocket')
 const { connectPort, rescanPort, portWrite, stopPort, detectBaudRate, sendMacCommand, resolveDeviceType } = require('../serial/SerialManager')
 const { colAndSendData, sendData, clearPlayTimer, ensureRealtimeTimer, startPlayback, changePlaySpeed, getPlaybackSnapshot, saveDataDirection } = require('../services/DataService')
-const { loadPressureConfig, savePressureConfig, listPressureFormulaFiles } = require('../services/PressureConfig')
+const { loadPressureConfig, savePressureConfig, listPressureFormulaFiles, importPressureFormulaFile } = require('../services/PressureConfig')
 const { normalizeFrameProcessingConfig, ensureProcessedMatrixItem, prepareFullAlgorithmHistory } = require('../../util/pressureFrameProcessor')
 const { captureAlgorithmZeroBaselines, getLegacyBackrestLayout, transposeBackrestSelection } = require('../../util/fullAlgorithmProcessor')
 const { getAllCached, setTypeToCache, removeFromCache, clearCache } = require('../../util/serialCache')
@@ -34,7 +34,7 @@ const VISUAL_SETTING_DEFAULTS = {
 const VISUAL_SETTING_MAXIMUMS = {
   color: VISUAL_COLOR_MAX,
   filter: VISUAL_COLOR_MAX,
-  height: 2000,
+  height: 10000,
   autoColor: 1,
 }
 
@@ -820,6 +820,21 @@ router.get('/getPressureConfig', asyncHandler(async (req, res) => {
     config: loadPressureConfig(),
     formulaFiles: listPressureFormulaFiles(),
   }, 'success'))
+}))
+
+router.post('/importPressureFormula', asyncHandler(async (req, res) => {
+  const sourcePath = resolveRequestValue(req, ['sourcePath', 'path', 'file'])
+  try {
+    const data = importPressureFormulaFile({ sourcePath })
+    res.json(new HttpResult(0, {
+      config: data,
+      formulaFiles: listPressureFormulaFiles(),
+      importedFile: data.importedFile,
+      backupDirectory: data.backupDirectory,
+    }, 'success'))
+  } catch (error) {
+    res.json(new HttpResult(1, { code: error.code || 'CALIBRATION_IMPORT_FAILED' }, error.message))
+  }
 }))
 
 router.post('/setPressureConfig', asyncHandler(async (req, res) => {

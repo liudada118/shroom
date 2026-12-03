@@ -24,6 +24,7 @@ import { formatSelectionName } from '../../util/selectionName'
 
 const CSV_STORAGE_KEY = 'csvArr'
 const COP_REPORT_SELECTION_PREFIX = 'copReportSelection:'
+const CONTRAST_LOADING_KEY = 'history-contrast-loading'
 const DRAWER_RENDER_CHUNK = 24
 const HISTORY_PREFETCH_DELAY = 800
 const HISTORY_CACHE_MAX_AGE = 30000
@@ -185,6 +186,14 @@ const ColAndHistory = memo((props) => {
 
     const [contrastArr, setContrast] = useState(contrastInitArr)
     const [contrastMode, setContrastMode] = useState('record_pair')
+    // 对比数据加载可能耗时较长：加载期间给出提示并禁止重复点击；取消后丢弃迟到的结果
+    const [contrastLoading, setContrastLoading] = useState(false)
+    const contrastPendingRef = useRef(null)
+    const stopContrastLoading = () => {
+        contrastPendingRef.current = null
+        setContrastLoading(false)
+        message.destroy(CONTRAST_LOADING_KEY)
+    }
 
     const normalizeContrastSource = (source) => (source === 'csv' || source === 'import' ? 'csv' : 'history')
     const getContrastRequestSource = (record) => (normalizeContrastSource(record?.source) === 'csv' ? 'csv' : '')
@@ -211,6 +220,7 @@ const ColAndHistory = memo((props) => {
         setOperateStatus('')
         setContrast(contrastInitArr)
         setContrastMode('record_pair')
+        stopContrastLoading()
     }
 
     const handleTabChange = (nextIndex) => {
@@ -572,7 +582,7 @@ const ColAndHistory = memo((props) => {
         const selectedFiles = Array.isArray(selectArr)
             ? selectArr.map((item) => item == null ? '' : String(item).trim()).filter(Boolean)
             : []
-        const payload = { fileArr: selectedFiles, exportOptions: { metricMode: pressureMetricMode } }
+        const payload = { fileArr: selectedFiles, exportOptions: { metricMode: pressureMetricMode, language: i18n.language } }
         axios({
             method: 'post',
             url: `${localAddress}/downloadFields`,
@@ -703,6 +713,7 @@ const ColAndHistory = memo((props) => {
                 format: exportFormat,
                 fields: exportFields,
                 metricMode: pressureMetricMode,
+                language: i18n.language,
             },
         }
 
@@ -878,6 +889,7 @@ const ColAndHistory = memo((props) => {
     }, [pageInfo])
 
     const startContrast = () => {
+        if (contrastPendingRef.current) return
         const leftDate = contrastArr.left?.date
         const rightDate = contrastArr.right?.date
         const leftSource = getContrastRequestSource(contrastArr.left)
@@ -912,12 +924,18 @@ const ColAndHistory = memo((props) => {
                 rightSource,
             }
 
+        const requestToken = {}
+        contrastPendingRef.current = requestToken
+        setContrastLoading(true)
+        message.loading({ key: CONTRAST_LOADING_KEY, content: t('compareLoading'), duration: 0 })
+
         axios({
             method: 'post',
             url: `${localAddress}/getContrastData`,
             params: buildFallbackParams(payload),
             data: payload,
         }).then((res) => {
+            if (contrastPendingRef.current !== requestToken) return
             const result = res.data || {}
             if (result.code !== 0) {
                 message.error(result.message || t('compareDataNotReady'))
@@ -939,7 +957,10 @@ const ColAndHistory = memo((props) => {
             sethistoryDrawer(false)
             setOperateStatus('')
         }).catch(() => {
+            if (contrastPendingRef.current !== requestToken) return
             message.error(t('compareStartFailed'))
+        }).finally(() => {
+            if (contrastPendingRef.current === requestToken) stopContrastLoading()
         })
     }
 
@@ -1285,32 +1306,10 @@ const ColAndHistory = memo((props) => {
                                 </Popover></> :
                                 <>
                                     {
-                                        operateStatus == 'contrast' ? <div className="contrastModeSwitch">
-                                            <button
-                                                type="button"
-                                                className={contrastMode === 'record_pair' ? 'active' : ''}
-                                                onClick={() => {
-                                                    setContrastMode('record_pair')
-                                                    setSelectArr([])
-                                                    setContrast(contrastInitArr)
-                                                }}
-                                            >{t('contrastRecordPair')}</button>
-                                            <button
-                                                type="button"
-                                                className={contrastMode === 'single_record_frame' ? 'active' : ''}
-                                                onClick={() => {
-                                                    setContrastMode('single_record_frame')
-                                                    setSelectArr([])
-                                                    setContrast(contrastInitArr)
-                                                }}
-                                            >{t('contrastSingleRecordTime')}</button>
-                                        </div> : ''
-                                    }
-                                    {
                                         operateStatus == 'delete' ? <div className='modalConfirmButton cursor' onClick={deleteData}>{t('delete')}</div> :
                                             operateStatus == 'download' ? <div className='modalConfirmButton cursor' onClick={download}>{t('download')}</div> :
                                                 operateStatus == 'report' ? <div className='modalConfirmButton cursor' onClick={openCopReport}>{t('startReport') || '生成报告'}</div> :
-                                                    operateStatus == 'contrast' ? <div className='modalConfirmButton cursor' onClick={startContrast}>{t('startCompare')}</div> : ''
+                                                    operateStatus == 'contrast' ? <div className={`modalConfirmButton cursor${contrastLoading ? ' modalConfirmButtonBusy' : ''}`} onClick={startContrast}>{t('startCompare')}</div> : ''
                                     }
 
                                     <div className='modalConfirmButton cursor' onClick={() => {
@@ -1359,31 +1358,9 @@ const ColAndHistory = memo((props) => {
                                 </Popover></> :
                                 <>
                                     {
-                                        operateStatus == 'contrast' ? <div className="contrastModeSwitch">
-                                            <button
-                                                type="button"
-                                                className={contrastMode === 'record_pair' ? 'active' : ''}
-                                                onClick={() => {
-                                                    setContrastMode('record_pair')
-                                                    setSelectArr([])
-                                                    setContrast(contrastInitArr)
-                                                }}
-                                            >{t('contrastRecordPair')}</button>
-                                            <button
-                                                type="button"
-                                                className={contrastMode === 'single_record_frame' ? 'active' : ''}
-                                                onClick={() => {
-                                                    setContrastMode('single_record_frame')
-                                                    setSelectArr([])
-                                                    setContrast(contrastInitArr)
-                                                }}
-                                            >{t('contrastSingleRecordTime')}</button>
-                                        </div> : ''
-                                    }
-                                    {
                                         operateStatus == 'delete' ? <div className='modalConfirmButton cursor' onClick={deleteData}>{t('delete')}</div> :
                                             operateStatus == 'report' ? <div className='modalConfirmButton cursor' onClick={openCopReport}>{t('startReport') || '鐢熸垚鎶ュ憡'}</div> :
-                                                operateStatus == 'contrast' ? <div className='modalConfirmButton cursor' onClick={startContrast}>{t('startCompare')}</div> : ''
+                                                operateStatus == 'contrast' ? <div className={`modalConfirmButton cursor${contrastLoading ? ' modalConfirmButtonBusy' : ''}`} onClick={startContrast}>{t('startCompare')}</div> : ''
                                     }
                                     <div className='modalConfirmButton cursor' onClick={() => {
                                         resetOperateState()
@@ -1392,6 +1369,32 @@ const ColAndHistory = memo((props) => {
                             ) : null}
                         </div>
                     </div>
+
+                    {/* 对比方式单独占一行：与页签、操作按钮同排时中英文都放不下 */}
+                    {operateStatus == 'contrast' ? (
+                        <div className="contrastModeBar">
+                            <div className="contrastModeSwitch">
+                                <button
+                                    type="button"
+                                    className={contrastMode === 'record_pair' ? 'active' : ''}
+                                    onClick={() => {
+                                        setContrastMode('record_pair')
+                                        setSelectArr([])
+                                        setContrast(contrastInitArr)
+                                    }}
+                                >{t('contrastRecordPair')}</button>
+                                <button
+                                    type="button"
+                                    className={contrastMode === 'single_record_frame' ? 'active' : ''}
+                                    onClick={() => {
+                                        setContrastMode('single_record_frame')
+                                        setSelectArr([])
+                                        setContrast(contrastInitArr)
+                                    }}
+                                >{t('contrastSingleRecordTime')}</button>
+                            </div>
+                        </div>
+                    ) : null}
 
                     <div className="playbackItemContent" onScroll={handlePlaybackScroll}>
                         <div className="playbackItems">

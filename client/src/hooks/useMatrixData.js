@@ -5,6 +5,7 @@ import { calcCentroidRatio, colSelectMatrix } from '../util/util'
 import { matrixGenBox, removeHistoryBox } from '../assets/util/selectMatrix'
 import { isMoreMatrix } from '../assets/util/util'
 import { message } from 'antd'
+import i18next from 'i18next'
 import { formatSelectionName, getDefaultSelectionName } from '../util/selectionName'
 import {
   FORCE_METRIC_MODE,
@@ -828,7 +829,7 @@ export function useMatrixData() {
         const [qualityKey, quality] = severeEntry
         if (!window.__dataQualityMessageAt || now - window.__dataQualityMessageAt > DATA_QUALITY_MESSAGE_INTERVAL) {
           window.__dataQualityMessageAt = now
-          message.warning(`${qualityKey} 设备数据异常，请重新连接`)
+          message.warning(i18next.t('deviceDataErrorReconnect', { device: qualityKey, interpolation: { escapeValue: false } }))
         }
         if (quality?.status === 'device_error') {
           useEquipStore.getState().setConnectState('deviceError')
