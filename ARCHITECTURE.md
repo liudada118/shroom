@@ -1,6 +1,6 @@
 # 架构文档
 
-> 本文档由 Manus 自动生成和维护。最后更新于：2026-12-02
+> 本文档由 Manus 自动生成和维护。最后更新于：2026-12-09
 
 ## 1. 项目概述
 
@@ -388,10 +388,12 @@ graph TD
     - 总压力和接触面积分别使用附件完整算法的 `forceMetrics.forceN`、`areaMetrics.areaCm2`，既有换算压强按 `P(kPa)=10×F(N)/A(cm²)`。2026-11-17起，可视化图表的点数、最大压强和平均压强直接使用同帧算法 `pressureMetrics`：点数优先 `pointPressureCount`、兼容 `validCount`；最大为 `maxPressureKPa`；平均为 `avgPressureKPa`，不以10F/A代替算法平均，不做旧版最大值倍率。总力和面积也不通过固定格面积或逐点积分重建。
     - `pressureMetrics.js` 为旧计量模式保留 `getPressureMetricDisplay()` 展示定义。`calibratedSurfaceMetrics.js` 统一对比汇总与 COP 报告的公式摘要、逐格压强换算及压强加权重心。重心坐标使用每帧实际 `matrixMeta` 宽高计算，报告按传感面格距换算成毫米。
     - `DataService.sendData()` 把同一完整结果广播并入库。当前水印为 `backend-force-area-v22-calibrated-pressure-display`，显示方向标记为 `rawDisplayOrientation:car-shanghai-v1`，每帧另记录实际算法版本、文件名和SHA256内容身份。同名或新版本文件替换后新建实时会话、失效回放准备缓存；已有完整历史保留原总力/面积与原算法身份。V18/V19/V20/V21完整历史只迁移显示位置、摘要和兼容字段，不重算识别结果；需要重算且有原生输入的旧历史按原顺序、独立会话重放。
-    - 主页2D数字、放大镜、3D热图和报告热图使用附件原样 `pointPressureKPa`。后端旋转格子坐标使其与公共ADC矩阵对齐，保存为 `pressureArr`（kPa）。前端 `prepareCalibratedPressureMatrix` 按×0.1换算为N/cm²。不可用标记优先于残留数组，缺失保持null，空载保持0。2D字典纹理及放大镜均显示三位小数。`arr/rawAdcArr` 保存去皮前原始ADC，供对比差值图和独立导出列使用。
+    - 1.1.8 的主页 2D 数字、放大镜和 3D 点云均以标定压强启动，展示工具栏隐藏 ADC／压强切换。压强来自公式 `pointPressureKPa`，后端按原始 ADC 的方向对齐并保存为 `pressureArr`（kPa）。前端换算成 N/cm²，二维显示三位小数。报告热图读取标定压强，历史对比差值图从 `rawAdcArr` 读取置零前的原始计数。
     - 图表显示总压力N、面积cm²、算法平均/最大压强N/cm²及有效插值格数。平均压强和最大压强按算法kPa值×0.1显示三位小数，保存的公式诊断仍为kPa。指标依次为平均压强、最大压强、压力总和。缺失指标显示“—”，空载为0点和0压强。
     - 开始采集时 `/startCol` 仍把 `filter/gauss/coherent` 保存为 `collectionProcessingConfig` 并锁定，采集结束后解锁。该行为用于兼容旧界面和历史配置，三个参数不再改变标准矩阵计算结果。
-    - 可视化调节显示压强（N/cm²），颜色上限和过滤阈值精度为0.001。2D面板提供颜色调节，3D副本按当前帧先过滤压强再做空间高斯处理。恢复默认值设置高斯2、颜色1、过滤0、高度80并开启自动颜色，立即刷新当前帧。旧版保存的错误恢复预设会迁移到压强单位。采集期间锁定相关控件，2D数字、物理统计和导出使用公式矩阵。
+    - 二维和三维显示共用压强色阶（0.001～60 N/cm²）与自动颜色开关。3D 压强支持调节过滤阈值、高斯平滑及点高。旧版保存在浏览器内的 ADC 显示选择不影响本版本画面。
+    - 设置页一键清除用户偏好时，`POST /preferences/reset` 先恢复本机方向、处理参数和导出路径。成功后界面清理已列举的显示、视角和语言偏好并还原当前渲染状态。采集锁定时返回 `locked`，记录、模板、设备映射和标定文件均保留。
+    - 安装包首次启动时，后台按用户数据目录记录 1.1.8 偏好迁移的完成状态。页面按浏览器来源记录本地清理状态，并在创建应用状态前恢复偏好。安装包随附空的 `db/init.db` 和出厂标定文件，用户的采集库和导出目录由运行时创建。
     - 本轮验证通过162项相关回归及前端生产构建，包含非对称靠背原始帧3200格与car上海显示结果逐格一致、2678格轮廓、压强单位换算、显示参数生效及原始/物理数据不变；未进行传感器硬件联调。
     - Endi坐垫统一以 `car上海` 为显示/下载基准：公共矩阵补齐旧适配的180°，坐垫压强与原始ADC使用相同坐标，模型保留原180°坐标映射。靠背压强通过 `prepareEndiBackPressureModel` 纯索引排列到模型，不复用ADC专用的头部重采样；3D、2D及放大镜使用2678格基础肩部轮廓，并放行同格公式正压强，保留头部两侧及头身交界的合法插值边缘。3D另保留 `sourcePressure` 未滤波矩阵判断可见范围，高斯扩散不能打开矩形补位区；浮点细化保留每个源格锚点及最后一行/列，不修改公式逐格值和摘要。轮廓只控制可见性，不修改公共矩阵方向、框选索引、下载、原生输入或标定公式。
     - Endi坐垫手动方向以默认270°为基准，先旋转再沿显示轴翻转。后端在标定完成后对ADC、压强和有效格遮罩使用同一坐标变换，并用 `seatDisplayDirection` 记录已应用方向。前端仅在显示方向与帧标记不同时调整矩阵，翻转按钮从上次收到的帧即时刷新。回放优先使用录制方向，手动翻转只作用于当前回放视图。新采集的矩阵和对应导出采用采集时的方向；旧记录缺方向标记时使用原基准布局。
@@ -690,6 +692,7 @@ N > 300：P_i = 2.2 × F(x_i)
 | 2026-12-02 | 版本记录改为随包 Markdown | 标题栏版本记录入口移除，更新记录改由项目根目录 `版本更新记录.md` 维护，并通过 `extraFiles` 安装到软件安装目录 |
 | 2026-12-02 | 高度调节上限 10000 | 3D 点图“高度调节”最大值由 2000 提高到 10000，前后端上限同步 |
 | 2026-12-02 | 1.1.7 发布构建 | 版本升至 1.1.7，包含上述两项改动，生成 x64 NSIS 安装包 |
+| 2026-12-02 | 2D 数字边界修复 | 靠背 2D 数字严格按可见轮廓显示，轮廓外的非零压强不再画数字 |
 
 ## 9. 更新日志
 
@@ -898,6 +901,11 @@ N > 300：P_i = 2.2 × F(x_i)
 | 2026-12-02 | 功能调整 | 版本记录不再显示在界面：`Title.js` 移除 `VersionHistory` 引用与渲染，`VersionHistory.js`/`.scss` 移出源码（暂存系统临时目录）；新增项目根目录 `版本更新记录.md`（v1.1.7～endi1.0.0，含 1.1.6 恢复图片说明），`package.json` 新增 `build.extraFiles` 将其复制到安装目录与 `SHROOM-SEAT.exe` 同级。软件版本号仍由 `ViewSetting` 中的 `APP_VERSION` 显示 |
 | 2026-12-02 | 配置变更 | 3D“高度调节”上限提升到 10000：`visualSettingStorage.DEFAULT_HEIGHT_SETTING_MAX`、`assets/util/constant.js` 的 `maxObj`、`SystemSetting` 兜底 `maxObj`（改引用常量）、后端 `routes.js` `VISUAL_SETTING_MAXIMUMS.height` 同步为 10000。`/getSystem` 返回的上限与前端 `normalizeVisualSettingMax` 一致，已保存的 2000 以上高度值不再被截断。断言：旧上限 2000 被提升到 10000，8000 保留，15000 截断为 10000 |
 | 2026-12-02 | 配置变更 | 应用版本升至 1.1.7（根 `package.json` 与 `package-lock.json` 根条目），重建并同步 `build/`；清理构建产物时同时检查 `index.html` 与当前 JS/CSS 的引用，仅移出旧 `index-*.js/css`，两张图片保留 |
+
+| 2026-12-02 | 修复缺陷 | 修复靠背 2D 数字超出轮廓仍显示：`NumThreeColorV4` 主网格与放大镜改为只按 `backOutline`/`isEndiBackVisibleIndex` 判断，去掉“轮廓内或压强>0”的放行条件；历史帧 id 100 轮廓外有 2 个非零压强点，修复后不再绘制。3D 点面仍保留 `isPressureDisplayCellVisible` 的边缘插值规则。前端生产构建通过 |
+
+| 2026-12-09 | 修复缺陷 | 数据对比页改用标定压强：`NumThresContrast` 的 A、B、B−A 三张热力图原来直接画 `frame.arr`（原始 ADC），与汇总表、实时 2D 的 N/cm² 相差约 40 倍。新增 `getCalibratedPressureValues`，按 `prepareCalibratedPressureMatrix(pressureArr)` 取值（kPa→N/cm²，×0.1）；`pressureDisplayAvailable === false` 或该帧无压强时输出全 null，不再回退 ADC。配色上限改读当前 2D“颜色调节”设置（`normalizeVisualColorSetting`），`ContrastHeatmap` 数值与差值统一三位小数、字号自适应并按色标范围取 `maxAbs`（下限 0.001），放大镜字号 0.6rem 保证小数不出格；面板标题与矩阵标签改为“压强/Pressure”“矩阵：标定压强（N/cm²）”。无头 Edge 在中英文 × 坐垫/靠背 × 1920/1366 下 8 组均无 ADC 字样、无页面错误，坐垫 A 最大 2.863 N/cm² 与汇总表 2.863 一致（旧显示为 ADC 139）；靠背该记录无标定压强，显示 0.000。对比导出仍为 ADC 字段（`matrix_unit: 'ADC'`、`a_adc_total`），未随本次改动调整 |
+| 2026-12-09 | 修复缺陷 | 退出数据对比回到进入前的视图：原 `exitContrast` 固定 `setDisplay('num')`，从 3D 点图进入对比后退出会落到 2D 数字。`equipStore` 新增 `contrastReturnView` / `setContrastReturnView`；`ColAndHistory.startContrast` 在切到对比页前记录当前 `display` 与 `displayType`，`NumThresContrast.exitContrast` 退出时恢复两者并清空记录，无记录时仍回 2D 数字。无头 Edge 验证 3D 点图(back)、2D 数字(sit2D)、3D 数字(sit3D)、无记录兜底四种情况均正确，前端生产构建通过；真机上 3D 视角是否需要额外调用 `actionSit` 未验证 |
 
 *变更类型：`新增功能` / `优化重构` / `修复缺陷` / `配置变更` / `文档更新` / `依赖升级` / `初始化`*
 

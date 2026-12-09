@@ -10,6 +10,7 @@ import {
 } from '@ant-design/icons';
 import './index.scss'
 import axios from 'axios';
+import ClearUserCacheButton from '../ClearUserCacheButton';
 import { localAddress } from '../../../util/constant';
 import { useTranslation } from 'react-i18next';
 import { buildFallbackParams } from '../../../util/request';
@@ -379,6 +380,7 @@ export default function SystemSetting() {
                         </Tooltip>
                     )}
                 </div>
+                <ClearUserCacheButton />
             </div>
 
             <Spin spinning={pageLoading} tip={t('loadingBackendConfig')} indicator={<LoadingOutlined style={{ fontSize: 24 }} spin />}>

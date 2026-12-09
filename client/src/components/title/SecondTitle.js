@@ -24,7 +24,7 @@ import { removeHistoryBox } from '../../assets/util/selectMatrix'
 // const selectHelper = new SelectionHelper(document.body, 'selectBox');
 
 function SecondTitle(props) {
-    const { t, i18n } = props;
+    const { t } = props;
 
     const pageInfo = useContext(pageContext);
     const { display, onRuler, setOnRuler, onSelect, setOnSelect, onMagnifier, setOnMagnifier } = pageInfo
@@ -40,9 +40,14 @@ function SecondTitle(props) {
     const currentDisplayType = useEquipStore(s => s.displayType, shallow);
     const threeDisplayStatus = useEquipStore(s => s.threeDisplayStatus);
     const metricStatus = useEquipStore(s => s.metricStatus, shallow);
+    const renderMetricMode = useEquipStore(s => s.renderMetricMode)
+    const adcColor = useEquipStore(s => s.threeAdcColor)
+    const setAdcColor = useEquipStore(s => s.setThreeAdcColor)
+    const isAdc = renderMetricMode === 'adc'
+    const renderUnit = isAdc ? 'ADC' : 'N/cm²'
     const collecting = useEquipStore(s => s.collecting);
-    const activeDisplayType = pageInfo.displayType || currentDisplayType;
     const isThreeDisplay = display === 'point3D';
+    const activeDisplayType = isThreeDisplay ? currentDisplayType : pageInfo.displayType || currentDisplayType;
 
     const setSettingValue = useEquipStore.getState().setSettingValue
     const isCollectionLockedSetting = (type) => ['filter', 'gauss'].includes(type)
@@ -53,6 +58,7 @@ function SecondTitle(props) {
     }
 
     const getRowValue = (a) => {
+        if (a.type === 'color' && isAdc) return adcColor
         const key = getSettingKey(a)
         const value = Number(settingValue[key])
         if (Number.isFinite(value)) return value
@@ -68,6 +74,10 @@ function SecondTitle(props) {
         if (newValue === null || newValue === undefined) return
         const numericValue = Number(newValue)
         if (!Number.isFinite(numericValue)) return
+        if (a.type === 'color' && isAdc) {
+            setAdcColor(numericValue)
+            return
+        }
         const key = getSettingKey(a)
         let obj = { ...settingValue }
         obj[key] = Math.max(a.min, Math.min(a.max, numericValue))
@@ -100,19 +110,18 @@ function SecondTitle(props) {
             return values.length ? Math.max(...values) : null
         }
         const target = activeDisplayType?.includes('back') ? 'back' : activeDisplayType?.includes('sit') ? 'sit' : ''
-        const activeMetricStatus = (isThreeDisplay ? threeDisplayStatus : metricStatus)?.pressure
+        const activeMetricStatus = (isThreeDisplay ? threeDisplayStatus : metricStatus)?.[renderMetricMode]
         if (!activeMetricStatus || typeof activeMetricStatus !== 'object') return null
         const values = Object.entries(activeMetricStatus)
         if (!values.length) return null
-        const matched = target
+        const matched = target && isMoreMatrix(systemType)
             ? values.filter(([key]) => key === target || key.endsWith(`-${target}`))
             : values
-        const maxList = (matched.length ? matched : values)
+        const maxList = matched
             .map(([, arr]) => getMax(arr))
             .filter((value) => value !== null)
         return maxList.length ? Math.max(...maxList) : null
-    }, [metricStatus, threeDisplayStatus, isThreeDisplay, activeDisplayType])
-    const currentDataMaxDisplay = { unit: 'N/cm²' }
+    }, [metricStatus, threeDisplayStatus, isThreeDisplay, renderMetricMode, activeDisplayType, systemType])
 
 
 
@@ -126,9 +135,9 @@ function SecondTitle(props) {
             content: <div style={{ color: '#E6EBF0', fontSize: '0.85rem' }}>{t('algoUniform')}</div>,
         },
         {
-            title: t('colorAdj'), type: 'color', max: VISUAL_COLOR_SETTING_MAX,
-            min: VISUAL_COLOR_SETTING_MIN, step: VISUAL_COLOR_SETTING_STEP,
-            content: <div style={{ color: '#E6EBF0', fontSize: '0.85rem' }}>N/cm²</div>,
+            title: t('colorAdj'), type: 'color', max: isAdc ? 255 : VISUAL_COLOR_SETTING_MAX,
+            min: isAdc ? 1 : VISUAL_COLOR_SETTING_MIN, step: isAdc ? 1 : VISUAL_COLOR_SETTING_STEP,
+            content: <div style={{ color: '#E6EBF0', fontSize: '0.85rem' }}>{renderUnit}</div>,
         },
         {
             title: t('denoise'), type: 'filter', max: settingValueMax.filter, min: 0, step: 0.001,
@@ -460,20 +469,20 @@ function SecondTitle(props) {
         <>
             <Drawer className="visual-settings-drawer" zindex={3} show={setshow} title={t('adjust')} setShow={setSetshow}>
                 <div className="setContent">
-                    <div style={{ marginBottom: 24 }}>{String(i18n.language || '').startsWith('en') ? 'Visualization: pressure (N/cm²)' : '可视化数据：压强（N/cm²）'}</div>
-                    {currentDataMax === null ? <div style={{ marginBottom: 16, color: '#AAB5C0' }}>{String(i18n.language || '').startsWith('en') ? 'No calibrated pressure grid available' : '暂无标定逐格压强数据'}</div> : null}
-                    {setType.filter(a => isThreeDisplay || a.type === 'color').map((a) => (
+                    <div style={{ marginBottom: 24 }}>{t('renderSource')} · {t(isAdc ? 'threeRawAdc' : 'calibratedPressureGrid')}</div>
+                    {currentDataMax === null ? <div style={{ marginBottom: 16, color: '#AAB5C0' }}>{t(isAdc ? 'noAdcGrid' : 'noPressureGrid')}</div> : null}
+                    {setType.filter(a => a.type === 'color' || (isThreeDisplay && (!isAdc || a.type === 'height'))).map((a) => (
                         <SettingControlRow
                             key={a.type}
                             label={a.title}
                             description={a.content}
                             meta={a.type === 'color'
-                                ? `${t('currentDataMax')}: ${currentDataMax === null ? '--' : `${Number(currentDataMax).toFixed(3)} ${currentDataMaxDisplay.unit}`}`
+                                ? `${t('currentDataMax')}: ${currentDataMax === null ? '--' : `${isAdc ? Number(currentDataMax.toFixed(3)) : currentDataMax.toFixed(3)} ${renderUnit}`}`
                                 : null}
                             min={a.min}
                             max={a.max}
                             step={a.step}
-                            precision={['color', 'filter'].includes(a.type) ? 3 : undefined}
+                            precision={a.type === 'color' && isAdc ? 0 : ['color', 'filter'].includes(a.type) ? 3 : undefined}
                             value={getRowValue(a)}
                             sliderMin={getSliderMin(a)}
                             sliderMax={getSliderMax(a)}
@@ -496,8 +505,10 @@ function SecondTitle(props) {
                             }
                             const optimalObj = getSettingValueOptimal()
                             resetPressureColorRange()
-                            setSettingValue(optimalObj)
-                            saveVisualSettingValue(systemType || getSysType(), optimalObj)
+                            if (isAdc) setAdcColor(255)
+                            const next = isAdc ? { ...settingValue, autoColor: optimalObj.autoColor, height: optimalObj.height } : optimalObj
+                            setSettingValue(next)
+                            saveVisualSettingValue(systemType || getSysType(), next)
                         }} className='connectPort cursor'>{t('restore')}</div>
                     </div>
                 </div>

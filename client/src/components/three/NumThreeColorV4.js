@@ -4,12 +4,10 @@ import { pageContext } from '../../page/test/Test';
 import './canvas.scss'
 import { cleanupThree } from '../../util/disposeThree'
 import { getDisplayType, getSettingValue, getStatus, getSysType, useEquipStore } from '../../store/equipStore';
-import { isMoreMatrix } from '../../assets/util/util';
 import { NUMBER_TEXT_COLOR_ALPHA, beginDynamicColorFrame, jetWhite3NoWhite, setDynamicGammaColorEnabled } from '../../assets/util/line';
 import { isEndiBackVisibleCell, isEndiBackVisibleIndex } from '../../util/endiBackVisibleMask';
-import { normalizeVisualColorSetting } from '../../util/visualSettingStorage';
-import { buildPressureDigitPalette, formatPressureCell } from '../../util/pressureDigitAtlas';
-import { isPressureDisplayCellVisible } from '../../util/pressureDisplayInterpolation';
+import { createDigitalGridLegend } from './digitalGridLegend';
+import { buildPressureDigitPalette, formatGridCell } from '../../util/pressureDigitAtlas';
 
 function jet(min, max, x) {
   let red, g, blue;
@@ -163,7 +161,7 @@ export default function NumThree(props) {
 
       // ✅ 计算背景颜色（与坐垫统一使用 jet 颜色映射）
       const { text, value: metricValue } = palette.entries[i];
-      const [r, g, b] = jetWhite3NoWhite(0, value, Math.min(metricValue ?? 0, value));
+      const [r, g, b] = metricValue === null ? [45, 50, 57] : jetWhite3NoWhite(0, value, metricValue);
       ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${NUMBER_TEXT_COLOR_ALPHA})`;
       ctx.fillRect(cx, cy, cellSize, cellSize);
 
@@ -273,6 +271,8 @@ export default function NumThree(props) {
     let currentTextureScope = ''
     let currentPalette = buildPressureDigitPalette([null]);
     let currentPaletteData;
+    let previousAutoColor;
+    const legend = createDigitalGridLegend(canvasInner);
     const texture = createDigitSpriteSheetWithJet(currentTextureMax, currentPalette);
     textureMaxRef.current = currentTextureMax;
     textureModeRef.current = currentTextureMode;
@@ -354,86 +354,45 @@ export default function NumThree(props) {
     mesh.rotation.x = Math.PI
 
 
+    const emptyGrid = Array(count).fill(null);
+    const fallbackOutline = Array.from({ length: count }, (_, index) => isEndiBackVisibleIndex(index, gridSize1, gridSize2));
+    let previousSource;
+    let previousOutline;
+    let visibleData = emptyGrid;
+
     function animate() {
-
-      // let data = pageRef.current.equipStatus.data
-      // let data = getStatus()
-      // console.log(data)
-      let data = new Array(4096).fill(0)
-
-      const systemType = getSysType()
-      const displayType = getDisplayType()
-      let matrixKey = systemType
-
-      // if (props.sitData.current && Object.keys(props.sitData.current).length > 1) {
-      //   const key = Object.keys(props.sitData.current)[0]
-      //   console.log(props.sitData.current)
-      //   const
-      //     data = props.sitData.current[key]
-      // }
-      // const data = props.sitData.current
-
-      if (isMoreMatrix(systemType)) {
-        if (displayType != 'all') {
-          let realType = ''
-          if (displayType == 'back2D') {
-            realType = "back"
-          } else if (displayType == 'sit2D') {
-            realType = "sit"
-            // if(systemType == 'endi'){
-            //   gridSize = 45
-            //   count = gridSize * gridSize;
-            //   uvOffsets = new Float32Array(count * 2);
-            // }
-          }
-          matrixKey = `${systemType}-${realType}`
-          data = props.sitData.current[realType]
-          if (!data) data = new Array(4096).fill(0)
-        }
-      } else {
-        data = props.sitData.current[systemType]
-        if (!data) data = new Array(4096).fill(0)
+      const store = useEquipStore.getState();
+      const systemType = getSysType();
+      const displayType = getDisplayType();
+      const surface = props.surface;
+      const metricMode = store.renderMetricMode === 'adc' ? 'adc' : 'pressure';
+      const metricFrame = props.metricData?.current;
+      const source = metricFrame?.[metricMode]?.[surface];
+      const grid = Array.isArray(source) && source.length === count ? source : emptyGrid;
+      const backOutline = systemType === 'endi' && displayType === 'back2D'
+        ? (metricFrame?.endiBackOutline || fallbackOutline) : null;
+      if (grid !== previousSource || backOutline !== previousOutline) {
+        visibleData = backOutline ? grid.map((value, index) => backOutline[index] ? value : null) : grid;
+        previousSource = grid;
+        previousOutline = backOutline;
       }
-
-      // const yArr = []
-      // for (let i = 0; i < 64; i++) {
-      //   yArr.push(63 - i)
-      // }
-
-      // const newArr = []
-      // for (let i = 0; i < 64; i++) {
-      //   for (let j = 0; j < 50; j++) {
-      //     const width = yArr[i]
-      //     newArr.push(data[width * 50 + 49 - j])
-      //   }
-      // }
-      // data = newArr
-
-
-      const settingValue = getSettingValue()
-      const { color, height, autoColor } = settingValue //pageRef.current.settingValue
-      const metricMode = 'pressure'
-      const colorScope = `num-${matrixKey}-${metricMode}`
+      const data = visibleData;
+      const { color, autoColor } = getSettingValue();
+      const manualMax = metricMode === 'adc' ? store.threeAdcColor : color;
+      const colorScope = `num-${systemType}-${surface}-${metricMode}`;
       setDynamicGammaColorEnabled(Boolean(autoColor), colorScope);
-      const metricDataKey = matrixKey.includes('-') ? matrixKey.split('-').pop() : matrixKey
-      const metricFrame = props.metricData?.current
-      const sharedMetricData = metricFrame?.pressure?.[metricDataKey]
-      const backOutline = metricFrame?.endiBackOutline
-      if (Array.isArray(sharedMetricData)) {
-        data = sharedMetricData
-      } else {
-        data = new Array(gridSize1 * gridSize2).fill(null)
-      }
       mesh.visible = data.some(Number.isFinite);
       dataRef.current = data;
       gridRef.current = { width: gridSize1, height: gridSize2 };
-
-      const nextMax = getTextureColorMax(beginDynamicColorFrame(data, color, colorScope) ?? color);
-      const nextPalette = data === currentPaletteData ? currentPalette : buildPressureDigitPalette(data);
+      const dynamicMax = mesh.visible ? beginDynamicColorFrame(data, manualMax, colorScope) : null;
+      const nextMax = getTextureColorMax(dynamicMax ?? manualMax);
+      legend.update(metricMode, nextMax, Boolean(autoColor), mesh.visible);
+      const nextPalette = data === currentPaletteData && metricMode === currentTextureMode
+        ? currentPalette : buildPressureDigitPalette(data, DIGIT_ATLAS_COUNT, metricMode);
       const paletteChanged = nextPalette.signature !== currentPalette.signature;
       currentPaletteData = data;
       currentPalette = nextPalette;
-      if (paletteChanged || currentTextureMax !== nextMax || currentTextureMode !== metricMode || currentTextureScope !== colorScope) {
+      if (paletteChanged || currentTextureMax !== nextMax || currentTextureMode !== metricMode || currentTextureScope !== colorScope || previousAutoColor !== Boolean(autoColor)) {
         const oldTexture = material.uniforms.map.value
         const texture = createDigitSpriteSheetWithJet(nextMax, currentPalette)
         material.uniforms.map.value = texture
@@ -443,6 +402,7 @@ export default function NumThree(props) {
         currentTextureMax = nextMax
         currentTextureMode = metricMode
         currentTextureScope = colorScope
+        previousAutoColor = Boolean(autoColor)
       }
       // const { wsLocalData } = pageRef.current
       // if (wsLocalData) {
@@ -476,9 +436,11 @@ export default function NumThree(props) {
       for (let i = 0; i < count; i++) {
         const x = i % gridSize1;
         const y = Math.floor(i / gridSize1);
+        // 2D numbers follow the backrest outline strictly: a nonzero value in a
+        // padding cell must not draw a digit outside the visible matrix.
         const isPaddingCell = systemType === 'endi'
           && displayType === 'back2D'
-          && !isPressureDisplayCellVisible(backOutline?.[i] ?? isEndiBackVisibleIndex(i, gridSize1, gridSize2), data[i]);
+          && !(backOutline?.[i] ?? isEndiBackVisibleIndex(i, gridSize1, gridSize2));
         dummy.position.set((2 * x + 1 - gridSize1) / gridSize, (2 * y + 1 - gridSize2) / gridSize, 0);
         dummy.scale.setScalar(isPaddingCell ? 0 : 1);
 
@@ -624,23 +586,21 @@ export default function NumThree(props) {
             && getDisplayType() === 'back2D'
             && gx >= 0 && gx < width
             && gy >= 0 && gy < height
-            && !isPressureDisplayCellVisible(backOutline?.[index] ?? isEndiBackVisibleCell(gy, gx, width, height), dataArr[index]);
+            && !(backOutline?.[index] ?? isEndiBackVisibleCell(gy, gx, width, height));
           if (isPaddingCell) {
             continue;
           }
-          let value = null;
-          if (gx >= 0 && gx < width && gy >= 0 && gy < height) {
-            value = dataArr[gy * width + gx];
-          }
+          if (gx < 0 || gx >= width || gy < 0 || gy >= height) continue;
+          const value = dataArr[gy * width + gx];
           const rawValue = Number.isFinite(value) ? value : null;
-          const [r, g, b] = applyMatrixColor(rawValue ?? 0, colorMax);
+          const [r, g, b] = rawValue === null ? [45, 50, 57] : applyMatrixColor(rawValue, colorMax);
           ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${NUMBER_TEXT_COLOR_ALPHA})`;
           ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
           ctx.strokeStyle = 'rgba(0,0,0,0.4)';
           ctx.strokeRect(x * cellSize, y * cellSize, cellSize, cellSize);
           ctx.globalAlpha = 1;
           ctx.fillStyle = '#fff';
-          ctx.fillText(formatPressureCell(rawValue), x * cellSize + cellSize / 2, y * cellSize + cellSize / 2);
+          ctx.fillText(formatGridCell(rawValue, textureModeRef.current), x * cellSize + cellSize / 2, y * cellSize + cellSize / 2);
         }
       }
       ctx.strokeStyle = '#fff';
@@ -721,6 +681,7 @@ export default function NumThree(props) {
     window.addEventListener('mouseup', handleCanvasDragEnd);
 
     return () => {
+      legend.remove();
       cleanupThree({ scene, renderer, animationId: animationRequestId })
       wheelTarget.removeEventListener('mousedown', handleMouseDown);
       wheelTarget.removeEventListener('mousemove', handleMouseMove);

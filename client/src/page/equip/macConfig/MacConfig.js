@@ -4,6 +4,7 @@ import { ArrowLeftOutlined, FolderOpenOutlined, SaveOutlined } from '@ant-design
 import axios from 'axios'
 import { useTranslation } from 'react-i18next'
 import { localAddress } from '../../../util/constant'
+import ClearUserCacheButton from '../ClearUserCacheButton'
 import './MacConfig.scss'
 
 const MAC_CONFIG_COPY = {
@@ -427,6 +428,7 @@ export default function MacConfig({ onBack, showBackButton = Boolean(onBack) }) 
         {syncStatus === 'error' && (
           <div className="mac-sync-status error">{copy.syncError}</div>
         )}
+        <div><ClearUserCacheButton /></div>
       </div>
     </div>
   )

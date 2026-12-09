@@ -671,14 +671,16 @@ const Canvas = memo(React.forwardRef((props, refs) => {
     const { colorLimit, height, autoColor, mode } = getThreeDisplaySettings(store)
     const colorScope = `canvas-${store.systemType}-${mode}`
     setDynamicGammaColorEnabled(Boolean(autoColor), colorScope)
-    beginDynamicColorFrame(props.metricData?.current?.pressure?.[store.systemType], colorLimit, colorScope)
+    const ndata1 = props.metricData?.current?.[mode]?.[store.systemType]
+    beginDynamicColorFrame(ndata1, colorLimit, colorScope)
     const numParticles = AMOUNTX * AMOUNTY;
     const positions = new Float32Array(numParticles * 3);
     const colors = new Float32Array(numParticles * 3);
 
-    const ndata1 = props.metricData?.current?.pressure?.[store.systemType]
-    particles.material.opacity = Array.isArray(ndata1) && ndata1.some(Number.isFinite) ? 1 : 0
-    if (!Array.isArray(ndata1) || ndata1.length !== sitnum1 * sitnum2) return
+    if (!Array.isArray(ndata1) || ndata1.length !== sitnum1 * sitnum2 || !ndata1.some(Number.isFinite)) {
+      particles.geometry.setDrawRange(0, 0)
+      return
+    }
 
     let bigArrs = addSide(
       ndata1,
@@ -694,8 +696,12 @@ const Canvas = memo(React.forwardRef((props, refs) => {
     let dataArr = []
     for (let ix = 0; ix < AMOUNTX; ix++) {
       for (let iy = 0; iy < AMOUNTY; iy++) {
-        const rawValue = Number(bigArr[l]);
-        const value = Number.isFinite(rawValue) && rawValue > 0 ? rawValue : 0;
+        const rawValue = bigArr[l];
+        if (!Number.isFinite(rawValue)) {
+          l++;
+          continue;
+        }
+        const value = Math.max(0, rawValue);
         smoothBig[l] = value;
 
         positions[k] = 14400 - iy * SEPARATION - (AMOUNTY * SEPARATION) / 2;// x
@@ -714,6 +720,7 @@ const Canvas = memo(React.forwardRef((props, refs) => {
       }
     }
 
+    particles.geometry.setDrawRange(0, k / 3);
     particles.geometry.attributes.position.needsUpdate = true;
     particles.geometry.attributes.color.needsUpdate = true;
 

@@ -12,6 +12,11 @@ const initialSettings = loadSettingValue()
 const initialMaxData = normalizeVisualSettingMax(maxObj['bed'])
 const PRESSURE_METRIC_MODE_STORAGE_KEY = 'pressureMetricMode'
 
+function normalizeAdcColor(value) {
+  const number = Number(value)
+  return value == null || !Number.isFinite(number) ? 255 : Math.max(1, Math.min(255, Math.round(number)))
+}
+
 function loadPressureMetricMode() {
   if (typeof localStorage === 'undefined') return FORCE_METRIC_MODE
   return normalizePressureMetricMode(localStorage.getItem(PRESSURE_METRIC_MODE_STORAGE_KEY))
@@ -31,6 +36,8 @@ export const useEquipStore = create((set) => ({
   systemTypeArr: [],
   displayType: 'all',
   display: 'point3D',
+  // 进入数据对比前的视图（display/displayType），退出对比时用来还原
+  contrastReturnView: null,
 
   // 设备状态
   equipStatus: {},
@@ -45,8 +52,8 @@ export const useEquipStore = create((set) => ({
   settingValueOptimal: VISUAL_PRESSURE_DEFAULTS,
   num2DZoom: 100,
   pressureMetricMode: loadPressureMetricMode(),
-  threeDisplaySource: 'adc',
-  threeAdcColor: 255,
+  renderMetricMode: 'pressure',
+  threeAdcColor: normalizeAdcColor(typeof localStorage !== 'undefined' ? localStorage.getItem('threeAdcColor') : null),
   threeDisplayStatus: { adc: {}, pressure: {}, force: {} },
 
   // 框选工具
@@ -81,6 +88,7 @@ export const useEquipStore = create((set) => ({
   setSystemTypeArr: (s) => set({ systemTypeArr: s }),
   setDisplayType: (s) => set({ displayType: s }),
   setDisplay: (s) => set({ display: s }),
+  setContrastReturnView: (s) => set({ contrastReturnView: s }),
 
   setEquipStatus: (s) => set({ equipStatus: s }),
   setConnectState: (s) => set({ connectState: s }),
@@ -92,8 +100,11 @@ export const useEquipStore = create((set) => ({
   setSettingValueMax: (s) => set({ settingValueMax: s }),
   setSettingValueOptimal: (s) => set({ settingValueOptimal: s }),
   setNum2DZoom: (s) => set({ num2DZoom: s }),
-  setThreeDisplaySource: () => set({ threeDisplaySource: 'adc' }),
-  setThreeAdcColor: (value) => set({ threeAdcColor: Math.max(1, Math.min(255, Number(value) || 255)) }),
+  setThreeAdcColor: (value) => {
+    const threeAdcColor = normalizeAdcColor(value)
+    if (typeof localStorage !== 'undefined') localStorage.setItem('threeAdcColor', String(threeAdcColor))
+    set({ threeAdcColor })
+  },
   setThreeDisplayStatus: (value) => set({ threeDisplayStatus: value }),
   setPressureMetricMode: (mode) => {
     const nextMode = normalizePressureMetricMode(mode)

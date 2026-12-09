@@ -1,6 +1,6 @@
 .mac-config-dark {
   width: 100%;
-  height: 100%;
+  min-height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -234,12 +234,14 @@
 
 /* 全屏模式（首次启动 / 从 App.js 渲染） */
 .mac-config-fullscreen {
-  min-height: 100vh;
+  height: 100%;
+  box-sizing: border-box;
+  overflow-y: auto;
   background: #141414;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   padding: 40px 20px;
   position: relative;
 
@@ -263,6 +265,7 @@
   }
 
   .fullscreen-title {
+    flex: none;
     text-align: center;
     margin-bottom: 32px;
 
@@ -282,6 +285,8 @@
   }
 
   .mac-config-dark {
+    flex: none;
+    min-height: 0;
     width: 100%;
     max-width: 680px;
     background: #1a1a1a;

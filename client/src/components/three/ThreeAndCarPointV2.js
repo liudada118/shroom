@@ -1137,7 +1137,7 @@ const Canvas =
         // }
 
 
-        function sitRenew(config, name, ndata1, smoothBig, sourcePressure = ndata1, outline) {
+        function sitRenew(config, name, ndata1, smoothBig, sourceValues = ndata1, outline) {
             // console.log(ndata1)
             const { sitnum1, sitnum2, sitInterp, sitInterp1, sitOrder } = config
             const AMOUNTX = sitnum1 * sitInterp + sitOrder * 2;
@@ -1177,10 +1177,9 @@ const Canvas =
                 sitOrder
             );
             const bigArrg = bigArrs
-            // Use the unsmoothed formula grid to preserve legitimate pressure
-            // at shoulder interpolation edges without revealing blur spill.
-            const sourceSupport = addSide(
-                lineInterp(sourcePressure, sitnum2, sitnum1, sitInterp1, sitInterp),
+            // Use measured support at the outline, before any visual smoothing.
+            const sourceSupport = sourceValues === ndata1 ? bigArrg : addSide(
+                lineInterp(sourceValues, sitnum2, sitnum1, sitInterp1, sitInterp),
                 sitnum2 * sitInterp1, sitnum1 * sitInterp, sitOrder, sitOrder,
             )
             beginDynamicColorFrame(bigArrg, colorLimit, colorScope)
@@ -1217,7 +1216,9 @@ const Canvas =
                     //     }
                     // }
 
-                    scales[j] = getPointScale(config, name, ix, iy, sourceSupport[l], outline);
+                    scales[j] = Number.isFinite(bigArrg[l])
+                        ? getPointScale(config, name, ix, iy, sourceSupport[l], outline)
+                        : 0;
 
 
 
@@ -1315,7 +1316,8 @@ const Canvas =
             const defaultBackLen = backW * backH
 
             const metricFrame = props.metricData?.current
-            const metricData = metricFrame?.pressure || {}
+            const mode = metricFrame?.mode
+            const metricData = metricFrame?.[mode] || {}
             const data = {
                 back: metricData.back || new Array(defaultBackLen).fill(null),
                 sit: metricData.sit || new Array(defaultSitLen).fill(null),
@@ -1343,10 +1345,10 @@ const Canvas =
             data.sit = prepareChairModelAdc(data.sit, sitW, sitH)
             data.back = prepareBack(data.back)
 
-            const sourcePressure = metricFrame?.sourcePressure || metricData
-            const sourceData = {
-                sit: prepareChairModelAdc(sourcePressure.sit, sitW, sitH),
-                back: prepareBack(sourcePressure.back),
+            const sourceValues = mode === 'pressure' ? metricFrame.sourcePressure : metricData
+            const sourceData = sourceValues === metricData ? data : {
+                sit: prepareChairModelAdc(sourceValues.sit, sitW, sitH),
+                back: prepareBack(sourceValues.back),
             }
             if (outline !== previousBackOutline) {
                 modelBackOutline = outline ? prepareBack(outline) : undefined
@@ -1356,7 +1358,9 @@ const Canvas =
             Object.keys(allConfig).forEach((key) => {
                 const obj = allConfig[key]
                 const points = pointGroup.children.find(child => child.name === obj.name)
-                if (points) points.material.opacity = data[obj.name].some(Number.isFinite) ? 1 : 0
+                if (!points) return
+                points.material.opacity = data[obj.name].some(Number.isFinite) ? 1 : 0
+                if (!points.material.opacity) return
                 const isBack = obj.name === 'back'
                 sitRenew(isBack ? liveBackConfig : obj.dataConfig, obj.name, data[obj.name], smoothBig[obj.name],
                     sourceData[obj.name], isBack ? modelBackOutline : undefined);

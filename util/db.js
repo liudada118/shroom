@@ -2132,6 +2132,9 @@ function buildCsvPlaybackData(csvRows) {
 }
 
 module.exports = {
+  openDb,
+  dbGet,
+  dbRun,
   getCanonicalMetricStats,
   getExportMetricStats,
   initDb,

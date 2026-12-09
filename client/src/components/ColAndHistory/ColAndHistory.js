@@ -942,6 +942,11 @@ const ColAndHistory = memo((props) => {
                 return
             }
             const data = result.data || {}
+            // 对比页固定用 2D 矩阵，先记住进入前的视图，退出对比时回到这里
+            useEquipStore.getState().setContrastReturnView({
+                display,
+                displayType: getDisplayType(),
+            })
             useEquipStore.getState().setContrast(data)
             useEquipStore.getState().setDataStatus('contrast')
             const firstKey = data.keys?.[0] || ''

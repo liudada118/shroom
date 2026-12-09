@@ -13,7 +13,7 @@ const { readEncryptedSystemConfig } = require('../../util/systemConfig')
 const { state } = require('../state')
 const { broadcast } = require('../websocket')
 const { connectPort, rescanPort, portWrite, stopPort, detectBaudRate, sendMacCommand, resolveDeviceType } = require('../serial/SerialManager')
-const { colAndSendData, sendData, clearPlayTimer, ensureRealtimeTimer, startPlayback, changePlaySpeed, getPlaybackSnapshot, saveDataDirection } = require('../services/DataService')
+const { colAndSendData, sendData, clearPlayTimer, ensureRealtimeTimer, startPlayback, changePlaySpeed, getPlaybackSnapshot, saveDataDirection, resetUserOperationPreferences, VISUAL_SETTING_DEFAULTS } = require('../services/DataService')
 const { loadPressureConfig, savePressureConfig, listPressureFormulaFiles, importPressureFormulaFile } = require('../services/PressureConfig')
 const { normalizeFrameProcessingConfig, ensureProcessedMatrixItem, prepareFullAlgorithmHistory } = require('../../util/pressureFrameProcessor')
 const { captureAlgorithmZeroBaselines, getLegacyBackrestLayout, transposeBackrestSelection } = require('../../util/fullAlgorithmProcessor')
@@ -23,14 +23,6 @@ const { validateDeviceList, validateDeviceAgainstCache, SUPPORTED_DEVICE_TYPES }
 const router = express.Router()
 const historyIndexReady = new WeakSet()
 const VISUAL_COLOR_MAX = 60
-const VISUAL_COLOR_DEFAULT = 1
-const VISUAL_SETTING_DEFAULTS = {
-  gauss: 2,
-  color: VISUAL_COLOR_DEFAULT,
-  filter: 0,
-  height: 80,
-  autoColor: 1,
-}
 const VISUAL_SETTING_MAXIMUMS = {
   color: VISUAL_COLOR_MAX,
   filter: VISUAL_COLOR_MAX,
@@ -1145,6 +1137,14 @@ router.post('/setDataDirection', asyncHandler(async (req, res) => {
 
 router.get('/getDataDirection', asyncHandler(async (req, res) => {
   res.json(new HttpResult(0, { dataDirection: state.dataDirection }, 'success'))
+}))
+
+router.post('/preferences/reset', asyncHandler(async (_req, res) => {
+  if (!resetUserOperationPreferences()) {
+    res.json(new HttpResult(1, { locked: true }, 'Stop collection before clearing user preferences'))
+    return
+  }
+  res.json(new HttpResult(0, {}, 'User preferences cleared'))
 }))
 
 router.post('/setZeroBaseline', asyncHandler(async (req, res) => {

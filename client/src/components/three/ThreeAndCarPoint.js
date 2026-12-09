@@ -845,8 +845,12 @@ const Canvas =
             let dataArr = []
             for (let ix = 0; ix < AMOUNTX; ix++) {
                 for (let iy = 0; iy < AMOUNTY; iy++) {
-                    const rawValue = Number(bigArrg[l]);
-                    const value = Number.isFinite(rawValue) && rawValue > 0 ? rawValue : 0;
+                    const rawValue = bigArrg[l];
+                    if (!Number.isFinite(rawValue)) {
+                        l++;
+                        continue;
+                    }
+                    const value = Math.max(0, rawValue);
                     //柔化处理smooth
                     smoothBig[l] = value;
 
@@ -898,6 +902,7 @@ const Canvas =
 
 
 
+            geometry.setDrawRange(0, k / 3);
             particles.geometry.attributes.position.needsUpdate = true;
             particles.geometry.attributes.color.needsUpdate = true;
             geometry.setAttribute(
@@ -962,19 +967,15 @@ const Canvas =
 
             // const {back , sit} = props.sitData.current
 
-            const metricMode = 'pressure'
-            const metricData = props.metricData?.current?.pressure || {}
-            const data = {
-                back: metricData.back || new Array(4096).fill(null),
-                sit: metricData.sit || new Array(4096).fill(null),
-            }
-
-
+            const metricFrame = props.metricData?.current
+            const data = metricFrame?.[metricFrame.mode] || {}
             Object.keys(allConfig).forEach((key) => {
                 const obj = allConfig[key]
                 const points = pointGroup.children.find(child => child.name === obj.name)
-                if (points) points.material.opacity = data[obj.name].some(Number.isFinite) ? 1 : 0
-                sitRenew(obj.dataConfig, obj.name, data[obj.name], smoothBig[obj.name]);
+                const values = data[obj.name]
+                if (!points) return
+                points.material.opacity = values?.some(Number.isFinite) ? 1 : 0
+                if (points.material.opacity) sitRenew(obj.dataConfig, obj.name, values, smoothBig[obj.name]);
             })
             // animationRequestId =requestAnimationFrame(animate);
             renderer.render(scene, camera);

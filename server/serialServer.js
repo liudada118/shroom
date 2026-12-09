@@ -24,7 +24,7 @@ const { state } = require('./state')
 const { createWsServer, getHttpServer } = require('./websocket')
 // SerialManager: no auto-reconnect, rescan is manual via /rescanPort
 const routes = require('./api/routes')
-const { loadPersistedDataDirection } = require('./services/DataService')
+const { loadPersistedDataDirection, migratePackagedUserPreferences } = require('./services/DataService')
 
 // ─── Port配置 ────────────────────────────────────────────
 let API_PORT = parseInt(process.env.API_PORT, 10) || DEFAULT_PORTS.api
@@ -88,7 +88,6 @@ state._dataPath = csvPath
 state._isPackaged = isPackaged
 state._configPath = configPath
 state._defaultDownloadPath = process.env.DEFAULT_DOWNLOAD_PATH || null
-loadPersistedDataDirection()
 
 
 // ─── Express 应用配置 ─────────────────────────────────────
@@ -107,6 +106,12 @@ createWsServer()
 
 async function startServer() {
   try {
+    if (isPackaged && process.env.USER_PREFERENCE_MIGRATION === '1.1.8') {
+      if (!await migratePackagedUserPreferences(userDataRoot)) {
+        throw new Error('采集期间无法初始化用户操作偏好，请停止采集后重试')
+      }
+    }
+    loadPersistedDataDirection()
     const calibration = require('../util/calibrationRuntime').getCalibrationRuntime()
     console.log(`[Server] Calibration ${calibration.version}: ${calibration.filePath} (SHA256 ${calibration.checksum})`)
     // 1. 启动 WebSocket HTTP 服务器

@@ -2,18 +2,20 @@
 import { useTranslation } from 'react-i18next'
 import { NUMBER_TEXT_COLOR_ALPHA, beginDynamicColorFrame, jetWhite3NoWhite, setDynamicGammaColorEnabled } from '../../assets/util/line'
 import { useEquipStore } from '../../store/equipStore'
+import { formatPressureCell } from '../../util/pressureDigitAtlas'
+import { VISUAL_COLOR_SETTING_DEFAULT } from '../../util/visualSettingStorage'
 
 let contrastColorScopeId = 0
 
+// Calibrated pressure (N/cm²) uses the same three decimals as the 2D view.
 function normalizeDisplayValue(value) {
     const numeric = Number(value)
-    if (!Number.isFinite(numeric)) return 0
-    return Math.max(0, Number(numeric.toFixed(1)))
+    return formatPressureCell(Number.isFinite(numeric) ? Math.max(0, numeric) : 0)
 }
 
 function getTextureColorMax(colorMax) {
     const numeric = Number(colorMax)
-    return Number.isFinite(numeric) && numeric > 0 ? numeric : 255
+    return Number.isFinite(numeric) && numeric > 0 ? numeric : VISUAL_COLOR_SETTING_DEFAULT
 }
 
 function diffColor(value, maxAbs) {
@@ -35,7 +37,7 @@ function getCellDisplay(rawValue, mode, maxAbs, colorMax) {
     }
     const colorValue = Number(rawValue) || 0
     const displayValue = mode === 'diff'
-        ? Math.round(colorValue)
+        ? formatPressureCell(colorValue)
         : normalizeDisplayValue(rawValue)
     const color = mode === 'diff'
         ? diffColor(colorValue, maxAbs)
@@ -49,7 +51,9 @@ function getCellDisplay(rawValue, mode, maxAbs, colorMax) {
 function drawValue(ctx, value, x, y, cellSize) {
     if (cellSize < 6) return
     const text = String(value)
-    const fontSize = Math.max(5, Math.min(cellSize * 0.52, text.length >= 3 ? cellSize * 0.42 : cellSize * 0.58))
+    // Fit decimal pressure text inside its cell; monospace glyphs are about 0.6em wide.
+    const fontSize = Math.min(cellSize * 0.58, (cellSize * 0.92) / (Math.max(1, text.length) * 0.6))
+    if (fontSize < 4) return
     ctx.globalAlpha = 1
     ctx.fillStyle = '#fff'
     ctx.font = `700 ${fontSize}px monospace`
@@ -85,7 +89,7 @@ export default function ContrastHeatmap(props) {
     }
     const [magnifier, setMagnifier] = useState({ visible: false, col: 0, row: 0, left: 0, top: 0 })
     const [expanded, setExpanded] = useState(false)
-    const maxAbs = Math.max(1, ...arr.map((value) => Math.abs(Number(value) || 0)))
+    const maxAbs = Math.max(0.001, ...arr.map((value) => Math.abs(Number(value) || 0)))
 
     useEffect(() => {
         let cleanup = () => {}
@@ -95,7 +99,7 @@ export default function ContrastHeatmap(props) {
         const ctx = canvas.getContext('2d')
         const draw = () => {
             const autoColor = Boolean(useEquipStore.getState().settingValue?.autoColor)
-            const colorScope = `${colorScopeRef.current}-${matrixKey}-raw-adc`
+            const colorScope = `${colorScopeRef.current}-${matrixKey}-pressure`
             setDynamicGammaColorEnabled(autoColor, colorScope)
             if (mode !== 'diff') {
                 beginDynamicColorFrame(arr, colorMax, colorScope)

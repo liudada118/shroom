@@ -7,6 +7,7 @@ const fs = require('fs')
 const path = require('path')
 const constantObj = require('../../util/config')
 const { state, resetPlaybackState } = require('../state')
+const { openDb, closeDb, dbGet, dbRun } = require('../../util/db')
 const { broadcast } = require('../websocket')
 const { getCalibrationRuntime } = require('../../util/calibrationRuntime')
 const { FULL_BACKREST_DISPLAY_LAYOUT } = require('../../util/fullAlgorithmProcessor')
@@ -19,6 +20,7 @@ const {
 } = require('../../util/pressureFrameProcessor')
 
 const { blue } = constantObj
+const VISUAL_SETTING_DEFAULTS = Object.freeze({ gauss: 2, color: 1, filter: 0, height: 80, autoColor: 1 })
 const DEFAULT_PLAYBACK_HZ = 1
 const DEFAULT_SIT_ROTATE_DEGREE = 270
 const DEFAULT_DATA_DIRECTION = {
@@ -149,20 +151,72 @@ function loadPersistedDataDirection() {
   return state.dataDirection
 }
 
+function writePreferenceFile(file, contents) {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const temporaryFile = file + '.' + process.pid + '.tmp'
+  try {
+    fs.writeFileSync(temporaryFile, contents)
+    fs.renameSync(temporaryFile, file)
+  } finally {
+    fs.rmSync(temporaryFile, { force: true })
+  }
+}
+
+function persistDataDirection(direction) {
+  writePreferenceFile(getDataDirectionPath(), JSON.stringify({
+    dataDirection: direction,
+    updatedAt: new Date().toISOString(),
+  }, null, 2))
+}
+
 function saveDataDirection(direction) {
   const normalized = normalizeDataDirectionState(direction || DEFAULT_DATA_DIRECTION)
-  state.dataDirection = normalized
-  const directionPath = getDataDirectionPath()
   try {
-    fs.mkdirSync(path.dirname(directionPath), { recursive: true })
-    fs.writeFileSync(directionPath, JSON.stringify({
-      dataDirection: normalized,
-      updatedAt: new Date().toISOString(),
-    }, null, 2))
+    persistDataDirection(normalized)
   } catch (err) {
     console.error('[DataDirection] Persist failed:', err.message)
   }
+  state.dataDirection = normalized
   return normalized
+}
+
+function resetUserOperationPreferences(defaultSettings = VISUAL_SETTING_DEFAULTS) {
+  if (state.colFlag || state.processingConfigLocked) return false
+
+  const direction = normalizeDataDirectionState(DEFAULT_DATA_DIRECTION)
+  const downloadFile = path.join(state._dbPath || path.dirname(getDataDirectionPath()), 'downloadPath.json')
+  const previousDownload = fs.existsSync(downloadFile) ? fs.readFileSync(downloadFile) : null
+  if (previousDownload) writePreferenceFile(downloadFile, JSON.stringify({ path: null }))
+  try {
+    persistDataDirection(direction)
+  } catch (err) {
+    if (previousDownload) writePreferenceFile(downloadFile, previousDownload)
+    throw err
+  }
+  state.dataDirection = direction
+  state.downloadPath = null
+  state.frameProcessingConfig = normalizeFrameProcessingConfig(defaultSettings)
+  return true
+}
+
+async function migratePackagedUserPreferences(userDataRoot) {
+  if (state.colFlag || state.processingConfigLocked) return false
+  // Separate from the seeded databases, with a write lock shared by desktop instances.
+  const db = await openDb(path.join(userDataRoot, 'user-preferences.sqlite'))
+  try {
+    db.configure('busyTimeout', 5000)
+    await dbRun(db, 'BEGIN IMMEDIATE')
+    const { user_version: revision } = await dbGet(db, 'PRAGMA user_version')
+    if (revision < 1) {
+      if (!resetUserOperationPreferences()) return false
+      await dbRun(db, 'PRAGMA user_version = 1')
+    }
+    await dbRun(db, 'COMMIT')
+    return true
+  } finally {
+    // Closing rolls back any unfinished transaction, leaving failed resets eligible for retry.
+    await closeDb(db)
+  }
 }
 
 function getDirectionForKey(directionState, key) {
@@ -935,5 +989,8 @@ module.exports = {
   getActiveFrameProcessingConfig,
   normalizeDataDirectionState,
   saveDataDirection,
+  resetUserOperationPreferences,
+  migratePackagedUserPreferences,
+  VISUAL_SETTING_DEFAULTS,
   loadPersistedDataDirection,
 }

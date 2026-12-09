@@ -8,6 +8,9 @@ const http = require('http')
 const fs = require('fs')
 
 const isPackaged = app.isPackaged
+const preferenceMigration = isPackaged
+  && app.getVersion().split(/[-+]/)[0].localeCompare('1.1.8', 'en', { numeric: true }) >= 0
+  ? '1.1.8' : ''
 const isDev = !isPackaged
 const APP_NAME = 'SHROOM-SEAT'
 
@@ -40,6 +43,7 @@ function startApiChild() {
         appPath: app.getAppPath(),
         RESOURCES_PATH: process.resourcesPath,
         USER_DATA_PATH: app.getPath('userData'),
+        USER_PREFERENCE_MIGRATION: preferenceMigration,
         SERIAL_CACHE_PATH: isPackaged
           ? path.join(app.getPath('userData'), 'serial_cache.json')
           : path.join(__dirname, 'serial_cache.json'),
@@ -215,10 +219,10 @@ function startStaticServer() {
       return
     }
 
-    const portInjectionScript = `<script>window.__PORTS__=${JSON.stringify({
-      api: PORTS.api,
-      ws: PORTS.ws
-    })};</script>`
+    function injectDesktopConfig(data) {
+      const config = { api: PORTS.api, ws: PORTS.ws, preferenceMigration }
+      return data.toString().replace('<head>', `<head><script>window.__PORTS__=${JSON.stringify(config)};</script>`)
+    }
 
     staticServer = http.createServer((req, res) => {
       let filePath = req.url === '/' ? '/index.html' : req.url
@@ -233,7 +237,7 @@ function startStaticServer() {
               res.writeHead(404, { 'Content-Type': 'text/plain', ...noCacheHeaders })
               res.end('Not Found')
             } else {
-              const html = indexData.toString().replace('<head>', `<head>${portInjectionScript}`)
+              const html = injectDesktopConfig(indexData)
               res.writeHead(200, { 'Content-Type': 'text/html', ...noCacheHeaders })
               res.end(html)
             }
@@ -242,7 +246,7 @@ function startStaticServer() {
           const ext = path.extname(fullPath).toLowerCase()
           const contentType = MIME_TYPES[ext] || 'application/octet-stream'
           if (ext === '.html') {
-            const html = data.toString().replace('<head>', `<head>${portInjectionScript}`)
+            const html = injectDesktopConfig(data)
             res.writeHead(200, { 'Content-Type': contentType, ...noCacheHeaders })
             res.end(html)
           } else {

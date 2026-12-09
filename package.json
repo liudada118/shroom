@@ -1,7 +1,7 @@
 {
   "name": "SHROOM-SEAT",
   "productName": "SHROOM-SEAT",
-  "version": "1.1.7",
+  "version": "1.1.8",
   "description": "JQ 压力传感器桌面工具",
   "main": "index.js",
   "scripts": {
@@ -38,7 +38,7 @@
     "files": [
       "index.js",
       "preload.js",
-      "server/**/*",
+      "server/**/*.js",
       "!server/kpa/**/*",
       "!server/kpa/**/*.zip",
       "!server/kpa/恩迪坐垫靠背压力算法JS_v2.12.0{,/**/*}",
@@ -61,15 +61,8 @@
         "from": "db",
         "to": "db",
         "filter": [
-          "**/*",
-          "!**/*-wal",
-          "!**/*-shm",
-          "!**/corrupt-backups{,/**}"
+          "init.db"
         ]
-      },
-      {
-        "from": "data",
-        "to": "data"
       }
     ],
     "extraFiles": [

@@ -652,32 +652,28 @@ export function useMatrixData() {
       const { width, height } = config
       const count = width * height
       const item = sitData[fullKey] || {}
+      const frameDirection = normalizeDataDirection(item.dataDirection || DEFAULT_DATA_DIRECTION)
+      const orientMetric = (values) => !item.algorithmMetrics && isDefaultDataDirection(frameDirection)
+        ? applyDirectionToArray(values, width, height, getExecutedDirectionForFrame(fullKey, item))
+        : values
       const readMetric = (field) => {
-        let values = Array.from({ length: count }, (_, index) => {
+        const values = Array.from({ length: count }, (_, index) => {
           const value = Number(item[field]?.[index])
           return Number.isFinite(value) && value > 0 ? value : 0
         })
-        const frameDirection = normalizeDataDirection(item.dataDirection || DEFAULT_DATA_DIRECTION)
-        if (!item.algorithmMetrics && isDefaultDataDirection(frameDirection)) {
-          values = applyDirectionToArray(values, width, height, getExecutedDirectionForFrame(fullKey, item))
-        }
-        return values
+        return orientMetric(values)
       }
       next.algorithmMetrics[shortKey] = item.algorithmMetrics || null
       next.forceDistributionAvailable[shortKey] = item.forceDistributionAvailable !== false
       if (Array.isArray(item.pointAreaArr)) next.pointArea[shortKey] = readMetric('pointAreaArr')
       let pressureValues = item.pressureDisplayAvailable === false ? null : item.pressureArr
-      const frameDirection = normalizeDataDirection(item.dataDirection || DEFAULT_DATA_DIRECTION)
-      if (Array.isArray(pressureValues) && pressureValues.length === count
-        && !item.algorithmMetrics && isDefaultDataDirection(frameDirection)) {
-        pressureValues = applyDirectionToArray(pressureValues, width, height, getExecutedDirectionForFrame(fullKey, item))
-      }
+      if (Array.isArray(pressureValues) && pressureValues.length === count) pressureValues = orientMetric(pressureValues)
       next[PRESSURE_METRIC_MODE][shortKey] = prepareCalibratedPressureMatrix(pressureValues, width, height)
       // No calibrated fallback: missing historical raw ADC must not masquerade as original data.
       if (Array.isArray(item.rawAdcArr)) {
-        next.adc[shortKey] = item.rawDisplayAvailable === false
+        next.adc[shortKey] = item.rawDisplayAvailable === false || item.rawAdcArr.length !== count
           ? new Array(count).fill(null)
-          : Array.from({ length: count }, (_, index) => Number.isFinite(item.rawAdcArr[index]) ? item.rawAdcArr[index] : null)
+          : orientMetric(item.rawAdcArr.map(value => Number.isFinite(value) ? value : null))
       }
       next.dimensions[shortKey] = { width, height }
       next.orientation[shortKey] = [getExecutedDirectionForFrame(fullKey, item), item.zeroState]
@@ -721,10 +717,12 @@ export function useMatrixData() {
     const isPlayback = options.source === 'playback'
     const isRealtimeFrame = !isPlayback && !options.replaceLast
     if (!Object.keys(sitData).length) {
+      lastSensorFrameRef.current = null
+      renderedMetricDataRef.current = { adc: {}, pressure: {}, force: {}, dimensions: {}, orientation: {}, validMask: {} }
       useEquipStore.getState().setStatus(new Array(4096).fill(0))
       useEquipStore.getState().setDisplayStatus(new Array(4096).fill(0))
       useEquipStore.setState({
-        metricStatus: { [PRESSURE_METRIC_MODE]: {}, [FORCE_METRIC_MODE]: {} },
+        metricStatus: { adc: {}, [PRESSURE_METRIC_MODE]: {}, [FORCE_METRIC_MODE]: {} },
         endiBackOutline: undefined,
       })
       return

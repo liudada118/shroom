@@ -29,17 +29,19 @@ export function blurThreeMatrix(values, width, height, sigma) {
 
 export function getThreeDisplaySettings(store) {
   const settings = store.settingValue || {}
+  const isAdc = store.renderMetricMode === 'adc'
+  const height = Number(settings.height) || 1
   return {
-    colorLimit: Math.max(0.001, Math.min(60, Number(settings.color) || 1)),
-    // Calibrated pressure (N/cm²) is about two orders of magnitude smaller than
-    // raw ADC, so the geometry uses the setting directly. Reusing the ADC factor
-    // here flattens the 3D point surface to almost zero height.
-    height: Number(settings.height) || 1,
-    filter: Math.max(0, Math.min(60, Number(settings.filter) || 0)),
-    gauss: Math.max(0, Math.min(4, Number(settings.gauss) || 0)),
+    colorLimit: isAdc
+      ? Math.max(1, Math.min(255, Number(store.threeAdcColor) || 255))
+      : Math.max(0.001, Math.min(60, Number(settings.color) || 1)),
+    // ADC counts span a much larger numerical range than pressure in N/cm².
+    height: isAdc ? height * 0.02 : height,
+    filter: isAdc ? 0 : Math.max(0, Math.min(60, Number(settings.filter) || 0)),
+    gauss: isAdc ? 0 : Math.max(0, Math.min(4, Number(settings.gauss) || 0)),
     autoColor: Number(settings.autoColor) > 0 ? 1 : 0,
-    mode: 'pressure',
-    unit: PRESSURE_VISUALIZATION_UNIT,
+    mode: isAdc ? 'adc' : 'pressure',
+    unit: isAdc ? 'ADC' : PRESSURE_VISUALIZATION_UNIT,
   }
 }
 
@@ -50,12 +52,13 @@ export function prepareRawAdcDisplayMatrix(values, width, height) {
 
 export function createThreeDisplayProcessor() {
   let previousFrame
+  let previousMode
   let previousFilter
   let previousGauss
 
   return (frame, store) => {
-    const { filter, gauss } = getThreeDisplaySettings(store)
-    if (frame === previousFrame && filter === previousFilter && gauss === previousGauss) return null
+    const { filter, gauss, mode, unit } = getThreeDisplaySettings(store)
+    if (frame === previousFrame && mode === previousMode && filter === previousFilter && gauss === previousGauss) return null
     const matrices = {}
     const adc = {}
     for (const [key, values] of Object.entries(frame?.adc || {})) {
@@ -72,12 +75,13 @@ export function createThreeDisplayProcessor() {
         .map((value, index) => gated[index] === null ? null : value)
     }
     previousFrame = frame
+    previousMode = mode
     previousFilter = filter
     previousGauss = gauss
     // Only the calibrated pressure's 3D copy is filtered/smoothed. The 2D
     // pressure grid, physical summaries and original ADC remain untouched.
     return {
-      adc, pressure: matrices, sourcePressure: frame?.pressure || {}, force: {}, mode: 'pressure', unit: PRESSURE_VISUALIZATION_UNIT,
+      adc, pressure: matrices, sourcePressure: frame?.pressure || {}, force: {}, mode, unit,
       dimensions: frame?.dimensions, orientation: frame?.orientation, endiBackOutline: frame?.endiBackOutline,
     }
   }

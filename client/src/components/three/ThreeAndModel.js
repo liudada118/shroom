@@ -675,7 +675,8 @@ const Canvas =
             const { colorLimit, height, autoColor, mode } = getThreeDisplaySettings(store)
             const colorScope = `bed-${mode}`
             setDynamicGammaColorEnabled(Boolean(autoColor), colorScope)
-            beginDynamicColorFrame(props.metricData?.current?.pressure?.bed, colorLimit, colorScope)
+            const ndata1 = props.metricData?.current?.[mode]?.bed
+            beginDynamicColorFrame(ndata1, colorLimit, colorScope)
             const numParticles = AMOUNTX * AMOUNTY;
             const positions = new Float32Array(numParticles * 3);
             const colors = new Float32Array(numParticles * 3);
@@ -683,10 +684,10 @@ const Canvas =
             // let ndata1 = pageRef.current.equipStatus.data.length == 4096 ?pageRef.current.equipStatus.data : new Array(4096).fill(0)
             // let ndata1 = getStatus()
           
-            const metricMode = 'pressure'
-            let ndata1 = props.metricData?.current?.pressure?.bed
-            particles.material.opacity = Array.isArray(ndata1) && ndata1.some(Number.isFinite) ? 1 : 0
-            if (!Array.isArray(ndata1) || ndata1.length !== sitnum1 * sitnum2) return
+            if (!Array.isArray(ndata1) || ndata1.length !== sitnum1 * sitnum2 || !ndata1.some(Number.isFinite)) {
+                particles.geometry.setDrawRange(0, 0)
+                return
+            }
             // console.log(ndata1)
             // if (props.type) {
 
@@ -708,8 +709,12 @@ const Canvas =
             let dataArr = []
             for (let ix = 0; ix < AMOUNTX; ix++) {
                 for (let iy = 0; iy < AMOUNTY; iy++) {
-                    const rawValue = Number(bigArrg[l]);
-                    const value = Number.isFinite(rawValue) && rawValue > 0 ? rawValue : 0;
+                    const rawValue = bigArrg[l];
+                    if (!Number.isFinite(rawValue)) {
+                        l++;
+                        continue;
+                    }
+                    const value = Math.max(0, rawValue);
 
                     //柔化处理smooth
                     smoothBig[l] = value;
@@ -730,6 +735,7 @@ const Canvas =
                 }
             }
 
+            particles.geometry.setDrawRange(0, k / 3);
             particles.geometry.attributes.position.needsUpdate = true;
             particles.geometry.attributes.color.needsUpdate = true;
 

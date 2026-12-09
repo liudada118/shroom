@@ -170,7 +170,7 @@ test('display settings use N/cm² color and filter values without changing physi
   assert.equal(current.mode, 'pressure')
   assert.equal(current.unit, 'N/cm²')
   assert.equal(current.colorLimit, 0.25)
-  assert.equal(current.height, 1.6)
+  assert.equal(current.height, 80)
   assert.equal(current.filter, 0.03)
   assert.equal(current.gauss, 4)
   assert.equal(Object.hasOwn(current, 'coherent'), false)
@@ -182,4 +182,45 @@ test('display settings use N/cm² color and filter values without changing physi
   assert.equal(summary.areaCm2, 125)
   assert.equal(summary.averagePressureKPa, 20)
   assert.equal(summary.maxPressureKPa, null)
+})
+
+test('3D mode switches redraw a paused frame using independent color, height and units', () => {
+  const process = createThreeDisplayProcessor()
+  const input = frame([0, 0.05, 0.1, 0.2, 1.2, null])
+  input.adc.sit = [0, 7, null, 30, 100, 255]
+  input.orientation = { sit: [{ left: false, up: true, rotateDegree: 90 }] }
+  const before = structuredClone(input)
+  const pressure = { ...settings({ color: 0.75, filter: 0.1 }), dataStatus: 'replay' }
+  const adc = { ...pressure, renderMetricMode: 'adc', threeAdcColor: 180 }
+  const displayedPressure = process(input, pressure)
+  assert.deepEqual(displayedPressure.pressure.sit, [0, 0, 0.1, 0.2, 1.2, null])
+
+  const displayedAdc = process(input, adc)
+  assert.equal(displayedAdc.mode, 'adc')
+  assert.equal(displayedAdc.unit, 'ADC')
+  assert.deepEqual(displayedAdc.adc.sit, input.adc.sit)
+  assert.deepEqual(displayedAdc.dimensions, input.dimensions)
+  assert.deepEqual(displayedAdc.orientation, input.orientation)
+  assert.equal(process(input, adc), null)
+  assert.deepEqual(process(input, pressure), displayedPressure)
+  assert.deepEqual(input, before)
+
+  const adcSettings = getThreeDisplaySettings(adc)
+  assert.equal(adcSettings.colorLimit, 180)
+  assert.equal(adcSettings.height, 1.6)
+  assert.equal(adcSettings.filter, 0)
+  assert.equal(adcSettings.gauss, 0)
+  assert.equal(getThreeDisplaySettings(pressure).colorLimit, 0.75)
+})
+
+test('ADC-only and pressure-only 3D frames cannot borrow cells from the other rendering mode', () => {
+  const process = createThreeDisplayProcessor()
+  const dimensions = { back: { width: 2, height: 2 } }
+  const adcMode = { ...store(), renderMetricMode: 'adc' }
+  const pressureOnly = { pressure: { back: [1, 2, 3, 4] }, dimensions }
+  const rawOnly = { adc: { back: [20, 40, 60, 80] }, dimensions }
+  assert.deepEqual(process(pressureOnly, adcMode).adc, {})
+  assert.deepEqual(process(rawOnly, store()).pressure, {})
+  assert.deepEqual(process(rawOnly, adcMode).adc.back, [20, 40, 60, 80])
+  assert.deepEqual(process(pressureOnly, store()).pressure.back, [1, 2, 3, 4])
 })

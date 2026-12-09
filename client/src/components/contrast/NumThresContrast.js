@@ -10,7 +10,8 @@ import { localAddress } from '../../util/constant'
 import { getRawAdcValues, summarizeAdcValues } from './adcMetrics'
 import { getCalibratedSurfaceMetrics } from '../../util/calibratedSurfaceMetrics'
 import { getFullAlgorithmSummary } from '../../util/fullAlgorithmMetrics'
-import { PRESSURE_VISUALIZATION_UNIT } from '../../util/pressureVisualization'
+import { PRESSURE_VISUALIZATION_UNIT, prepareCalibratedPressureMatrix } from '../../util/pressureVisualization'
+import { normalizeVisualColorSetting } from '../../util/visualSettingStorage'
 import ContrastHeatmap from './ContrastHeatmap'
 import { useTranslation } from 'react-i18next'
 import './contrast.scss'
@@ -84,9 +85,9 @@ const CONTRAST_COPY = {
         direction: '方向',
         currentConclusion: '当前帧结论',
         redBlueTip: '红色表示 B 大于 A，蓝色表示 B 小于 A',
-        baselineA: 'A 原始 ADC',
-        compareB: 'B 原始 ADC',
-        diffMap: 'B-A ADC 差值图',
+        baselineA: 'A 压强',
+        compareB: 'B 压强',
+        diffMap: 'B-A 压强差值图',
         frame: '帧',
         diffSubtitle: '红色升高，蓝色降低',
         regionManage: '区域管理',
@@ -200,9 +201,9 @@ const CONTRAST_COPY = {
         direction: 'Direction',
         currentConclusion: 'Current Frame',
         redBlueTip: 'Red means B is greater than A; blue means B is less than A',
-        baselineA: 'A Raw ADC',
-        compareB: 'B Raw ADC',
-        diffMap: 'B-A ADC Difference',
+        baselineA: 'A Pressure',
+        compareB: 'B Pressure',
+        diffMap: 'B-A Pressure Diff',
         frame: 'Frame',
         diffSubtitle: 'Red increased, blue decreased',
         regionManage: 'Region Management',
@@ -309,6 +310,13 @@ function getProgressByTimelineIndex(frames = [], index = 0) {
 function getFrameByProgress(frames = [], progress = 0) {
     if (!frames.length) return {}
     return frames[getTimelineIndex(frames, progress)] || {}
+}
+
+// The matrices show the same calibrated pressure as the 2D view (kPa → N/cm²).
+// A frame without calibrated pressure stays empty instead of falling back to ADC.
+function getCalibratedPressureValues(item = {}, width, height) {
+    const values = item.pressureDisplayAvailable === false ? null : item.pressureArr
+    return prepareCalibratedPressureMatrix(values, width, height)
 }
 
 function buildDiffArr(leftArr = [], rightArr = []) {
@@ -689,10 +697,11 @@ export default function NumThresContrast() {
     const rightData = rightFrame?.[activeKey] || {}
     const width = leftData.matrixMeta?.width || rightData.matrixMeta?.width || leftData.width || rightData.width || 32
     const height = leftData.matrixMeta?.height || rightData.matrixMeta?.height || leftData.height || rightData.height || 32
-    const leftDisplayArr = useMemo(() => getRawAdcValues(leftData), [leftData])
-    const rightDisplayArr = useMemo(() => getRawAdcValues(rightData), [rightData])
+    const leftDisplayArr = useMemo(() => getCalibratedPressureValues(leftData, width, height), [leftData, width, height])
+    const rightDisplayArr = useMemo(() => getCalibratedPressureValues(rightData, width, height), [rightData, width, height])
     const diffArr = useMemo(() => buildDiffArr(leftDisplayArr, rightDisplayArr), [leftDisplayArr, rightDisplayArr])
-    const metricColorMax = 255
+    const colorSetting = useEquipStore(s => s.settingValue?.color)
+    const metricColorMax = normalizeVisualColorSetting(colorSetting)
 
     const activeSelect = null
 
@@ -779,7 +788,17 @@ export default function NumThresContrast() {
         useEquipStore.getState().setPlaybackRecordDate('')
         useEquipStore.getState().setHistoryChart({ pressArr: {}, areaArr: {} })
         useEquipStore.getState().setHistoryStatus({ index: 0, timestamp: '' })
-        pageInfo?.setDisplay?.('num')
+        // 回到进入对比前的视图（2D 数字 / 3D 点图 / 3D 数字），没有记录时保持原来的 2D 数字
+        const returnView = useEquipStore.getState().contrastReturnView
+        const nextDisplay = returnView?.display && returnView.display !== 'contrast'
+            ? returnView.display
+            : 'num'
+        if (returnView?.displayType) {
+            useEquipStore.getState().setDisplayType(returnView.displayType)
+            pageInfo?.setDisplayType?.(returnView.displayType)
+        }
+        pageInfo?.setDisplay?.(nextDisplay)
+        useEquipStore.getState().setContrastReturnView(null)
         try {
             await axios.post(`${localAddress}/cancalDbPlay`)
         } catch (err) {
@@ -1126,7 +1145,7 @@ export default function NumThresContrast() {
                 <span>A: {contrast.left?.name || contrast.left?.date}</span>
                 <span>B: {contrast.right?.name || contrast.right?.date}</span>
                 <span>{copy.currentMetricScope}: {activeSelect ? copy.selectionRegion || 'Selection Area' : copy.fullMatrix}</span>
-                <span>{isEnglish ? 'Matrix: raw ADC' : '矩阵：原始 ADC'}</span>
+                <span>{isEnglish ? `Matrix: pressure (${PRESSURE_VISUALIZATION_UNIT})` : `矩阵：标定压强（${PRESSURE_VISUALIZATION_UNIT}）`}</span>
             </div>
 
             <div className="contrastTopbar">
@@ -1157,7 +1176,7 @@ export default function NumThresContrast() {
             <div className="contrastStatusBar">
                 <span>{copy.currentScope}: {activeSelect ? copy.selectionRegion || 'Selection Area' : copy.fullMatrix}</span>
                 <span>{copy.currentFrame}: A {leftIndex + 1}/{leftFrameCount || 0}, B {rightIndex + 1}/{rightFrameCount || 0}</span>
-                <span>{isEnglish ? 'Matrix: raw ADC' : '矩阵：原始 ADC'}</span>
+                <span>{isEnglish ? `Matrix: pressure (${PRESSURE_VISUALIZATION_UNIT})` : `矩阵：标定压强（${PRESSURE_VISUALIZATION_UNIT}）`}</span>
                 <span>{copy.object}: {getContrastObjectLabel(activeKey, copy)}</span>
                 <span>{copy.sampleRate}: A {getSampleRateText(leftData, copy)} / B {getSampleRateText(rightData, copy)}</span>
                 <span>{copy.zero}: A {formatZeroState(leftData.zeroState, copy)} / B {formatZeroState(rightData.zeroState, copy)}</span>

@@ -14,9 +14,6 @@ const normalizeAngleIndex = (value) => {
     return Number.isFinite(index) && index >= 0 && index <= 2 ? Math.trunc(index) : 0
 }
 
-let xvalue = normalizeAngleIndex(localStorage.getItem('bedz'))
-
-
 // export default function ViewSetting(props) {
 
 // }
@@ -35,18 +32,18 @@ const ViewSetting = (props) => {
     // const setDisplay = useEquipStore.getState().setDisplay
 
     const setPointRotationIndex = (index) => {
-        xvalue = normalizeAngleIndex(index)
-        localStorage.setItem('bedz', String(xvalue))
-        props.three?.current?.changePointRotation(xvalue)
+        const nextIndex = normalizeAngleIndex(index)
+        localStorage.setItem('bedz', String(nextIndex))
+        props.three?.current?.changePointRotation(nextIndex)
     }
 
     useEffect(() => {
-        setPointRotationIndex(xvalue)
+        props.three?.current?.changePointRotation(normalizeAngleIndex(localStorage.getItem('bedz')))
     }, [])
 
     const threeViewChange = () => {
         console.log(111)
-        setPointRotationIndex(xvalue + 1)
+        setPointRotationIndex(normalizeAngleIndex(localStorage.getItem('bedz')) + 1)
 
     }
 

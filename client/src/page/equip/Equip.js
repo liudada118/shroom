@@ -38,7 +38,7 @@ const App = () => {
         setKey(e.key)
     };
     return (
-        <Layout style={{ minHeight: '100vh', background: '#f5f7fa' }}>
+        <Layout style={{ height: '100%', background: '#f5f7fa' }}>
             <Sider
                 width={200}
                 style={{
