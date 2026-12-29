@@ -27,8 +27,9 @@ function diffColor(value, maxAbs) {
     return [Math.round(235 - 180 * ratio), Math.round(235 - 120 * ratio), 255]
 }
 
-function shouldHideCell(matrixKey, row, col, width, height) {
-    return false
+// visibleMask is the backrest outline used by the 2D view; cells outside it are not drawn.
+function shouldHideCell(visibleMask, row, col, width) {
+    return Array.isArray(visibleMask) && !visibleMask[row * width + col]
 }
 
 function getCellDisplay(rawValue, mode, maxAbs, colorMax) {
@@ -63,7 +64,7 @@ function drawValue(ctx, value, x, y, cellSize) {
 }
 
 export default function ContrastHeatmap(props) {
-    const { title, subtitle, arr = [], width = 32, height = 32, mode = 'normal', className = '', matrixKey = '', colorMax = 1, disableExpand = false } = props
+    const { title, subtitle, arr = [], width = 32, height = 32, mode = 'normal', className = '', matrixKey = '', colorMax = 1, disableExpand = false, visibleMask = null } = props
     const { i18n } = useTranslation()
     const isEnglish = String(i18n.language || localStorage.getItem('language') || '').toLowerCase().startsWith('en')
     const copy = isEnglish ? {
@@ -128,7 +129,7 @@ export default function ContrastHeatmap(props) {
 
             for (let row = 0; row < drawHeight; row++) {
                 for (let col = 0; col < drawWidth; col++) {
-                    if (shouldHideCell(matrixKey, row, col, drawWidth, drawHeight)) {
+                    if (shouldHideCell(visibleMask, row, col, drawWidth)) {
                         continue
                     }
                     const rawValue = arr[row * drawWidth + col]
@@ -156,7 +157,7 @@ export default function ContrastHeatmap(props) {
             cleanup = () => window.removeEventListener('resize', draw)
         }
         return cleanup
-    }, [arr, width, height, mode, maxAbs, matrixKey, colorMax])
+    }, [arr, width, height, mode, maxAbs, matrixKey, colorMax, visibleMask])
 
     const handleMouseMove = (event) => {
         const wrap = wrapRef.current
@@ -167,7 +168,7 @@ export default function ContrastHeatmap(props) {
         const y = event.clientY - rect.top
         const col = Math.floor((x - offsetX) / cell)
         const row = Math.floor((y - offsetY) / cell)
-        if (col < 0 || row < 0 || col >= drawWidth || row >= drawHeight || shouldHideCell(matrixKey, row, col, drawWidth, drawHeight)) {
+        if (col < 0 || row < 0 || col >= drawWidth || row >= drawHeight || shouldHideCell(visibleMask, row, col, drawWidth)) {
             setMagnifier((current) => current.visible ? { ...current, visible: false } : current)
             return
         }
@@ -188,7 +189,7 @@ export default function ContrastHeatmap(props) {
                 const col = magnifier.col + x - 2
                 const row = magnifier.row + y - 2
                 const inRange = col >= 0 && row >= 0 && col < drawWidth && row < drawHeight
-                const hidden = inRange && shouldHideCell(matrixKey, row, col, drawWidth, drawHeight)
+                const hidden = inRange && shouldHideCell(visibleMask, row, col, drawWidth)
                 const rawValue = inRange && !hidden ? arr[row * drawWidth + col] : null
                 const { displayValue, background } = getCellDisplay(rawValue, mode, maxAbs, colorMax)
                 cells.push(
@@ -258,6 +259,7 @@ export default function ContrastHeatmap(props) {
                         mode={mode}
                         matrixKey={matrixKey}
                         colorMax={colorMax}
+                        visibleMask={visibleMask}
                         className={className}
                         disableExpand
                     />

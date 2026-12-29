@@ -1,4 +1,4 @@
-const module2 = require('./util/aes_ecb')
+const module2 = require('../util/aes_ecb')
 
 const obj = {
     value: "bed",

@@ -471,13 +471,8 @@ function ChartsAside(props) {
             axisMax = Math.max(axisMax, Number(item.normalDis?.max) || 0, ...distributionXData)
         }
 
-        const metricDisplay = getChartMetricDisplay(
-            chartMetricMode,
-            props.t,
-            props.i18n?.language,
-        )
-        const metricValueLabel = metricDisplay.name || props.t('pressureValue') || 'Pressure'
-        const metricAxisLabel = `${metricValueLabel}(${metricDisplay.unit})`
+        const isEnglish = String(props.i18n?.language || '').toLowerCase().startsWith('en')
+        const metricAxisLabel = `${isEnglish ? 'Pressure' : '压强'}(${CHART_PRESSURE_UNIT})`
         const probabilityDensityLabel = props.t('probabilityDensity') || '概率密度'
         chart.current.setOption({
             animation: false,
@@ -515,7 +510,7 @@ function ChartsAside(props) {
                 trigger: 'axis',
                 formatter: p => {
                     const { value } = p[0];
-                    return `${metricAxisLabel}：${Number(value[0]).toFixed(1)}<br/>${probabilityDensityLabel}(%)：${(value[1] * 100).toFixed(2)}`;
+                    return `${metricAxisLabel}：${Number(value[0]).toFixed(2)}<br/>${probabilityDensityLabel}(%)：${(value[1] * 100).toFixed(2)}`;
                 }
             },
             xAxis: {
@@ -552,6 +547,7 @@ function ChartsAside(props) {
     useEffect(() => {
         myChart1.current = echarts.init(myChart1Dom.current)
         myChart2.current = myChart2Dom.current ? echarts.init(myChart2Dom.current) : null
+        chart.current = normalChartDom.current ? echarts.init(normalChartDom.current) : null
         const chartPanel = document.querySelector('.charts-panel')
         const resizeCharts = () => {
             myChart1.current?.resize()
@@ -560,7 +556,8 @@ function ChartsAside(props) {
             // Y 轴等分数依赖图表像素高度，resize 后必须重新出图才能生效
             renderCharts1()
             renderCharts2()
-            }
+            renderNormal()
+        }
         const resizeObserver = chartPanel && typeof ResizeObserver !== 'undefined'
             ? new ResizeObserver(resizeCharts)
             : null
@@ -568,6 +565,8 @@ function ChartsAside(props) {
 
         const offRenderCharts1 = Scheduler.onRender(renderCharts1)
         const offRenderCharts2 = Scheduler.onRender(renderCharts2)
+        const offRenderCenter = Scheduler.onRender(renderCenter)
+        const offRenderNormal = Scheduler.onRender(renderNormal)
         resizeCharts()
         requestAnimationFrame(resizeCharts)
 
@@ -675,6 +674,8 @@ function ChartsAside(props) {
         return () => {
             offRenderCharts1()
             offRenderCharts2()
+            offRenderCenter()
+            offRenderNormal()
             offUI()
             resizeObserver?.disconnect()
             myChart1.current?.dispose()
@@ -706,8 +707,8 @@ function ChartsAside(props) {
     const metricDisplay = getChartMetricDisplay(chartMetricMode, t, i18n.language)
     const metricPrefix = metricDisplay.valuePrefix
     const normalDistTitle = String(i18n.language || '').toLowerCase().startsWith('en')
-        ? `${metricDisplay.name} Normal Distribution`
-        : `${metricDisplay.name}正态分布图`
+        ? 'Pressure Normal Distribution'
+        : '压强正态分布图'
     const centerTitle = chartMetricMode === 'adc' ? t('adcCenter') : t('pressureCenterCurve')
 
     const getMetricValue = (source, item) => {
@@ -884,7 +885,33 @@ function ChartsAside(props) {
                 </ChartPanel>
             </DraggablePanel>
 
+            <DraggablePanel title={centerTitle + ' / ' + normalDistTitle} defaultPosition={{ right: 20, y: 80 }}>
+                <ChartPanel
+                    className="chartAndDataContent"
+                    title={centerTitle}
+                    legend={renderLegend(areaColorArr)}
+                >
+                    <FootTrack ref={trackRef} />
+                    <div style={{ marginBottom: '6px', color: '#E6EBF0', fontSize: '0.875rem' }}>{t('pressureCenter')}{`(X,Y)`}</div>
+                    {centerDataArr.map((item) => (
+                        <div className='chartData' key={item}>
+                            <div className={`chartTypeContent ${hasSelectionStats ? 'chartTypeContent--selection' : ''}`} style={{ height: '1.2rem' }}>
+                                {renderCenterRows()}
+                            </div>
+                        </div>
+                    ))}
+                </ChartPanel>
 
+                <ChartPanel
+                    className="chartAndDataContent"
+                    title={normalDistTitle}
+                    legend={renderLegend(areaColorArr)}
+                >
+                    <div className="normalChartWrap">
+                        <div ref={normalChartDom} id="chart" className="normalChartCanvas"></div>
+                    </div>
+                </ChartPanel>
+            </DraggablePanel>
         </>
     )
 }

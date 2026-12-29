@@ -1,6 +1,6 @@
 # 架构文档
 
-> 本文档由 Manus 自动生成和维护。最后更新于：2026-12-09
+> 本文档由 Manus 自动生成和维护。最后更新于：2026-12-14
 
 ## 1. 项目概述
 
@@ -31,13 +31,10 @@
 ```
 shroom/
 ├── index.js                    # Electron 主进程入口
-├── indexsingle.js              # 单机模式入口
 ├── preload.js                  # Electron preload 脚本
-├── kartingcar.js               # 卡丁车模式 WebSocket 服务
-├── pyWorker.js                 # Python 子进程管理
-├── python.js                   # Python 集成
-├── genJqtoolsConfig.js         # 配置生成工具
 ├── package.json
+├── docs/                       # 开发文档：功能实现、API（swagger.yaml + swagger-ui.html + api.md）、思维导图、CSV 流程、完成度跟踪、靠背线序表
+├── archive/                    # 不再使用的历史文件：旧入口 indexsingle.js、kartingcar.js、pyWorker.js、python.js、genJqtoolsConfig.js、i18n 扫描结果、调试样本 data.txt
 ├── calibration/                # 打包时外置至 resources/calibration，仅放一个算法 JS
 │   └── seatBackrestPressure_v2.12.0.js # 按 seatBackrestPressure 前缀自动查找，保留原件文件名
 ├── server/                     # 后端服务（模块化）
@@ -161,9 +158,8 @@ shroom/
 │   ├── node/serial.js          # Node 直连串口 adapter
 │   ├── test/                   # SDK 独立测试
 │   └── README.md               # SDK 使用说明
-├── scripts/
-│   └── migrate_remarks.py      # 数据迁移脚本
-└── swagger.yaml                # API 文档
+└── scripts/
+    └── migrate_remarks.py      # 数据迁移脚本
 ```
 
 ### 关键目录说明
@@ -698,6 +694,7 @@ N > 300：P_i = 2.2 × F(x_i)
 
 | 日期 | 变更类型 | 描述 |
 | :--- | :--- | :--- |
+| 2026-12-16 | 优化重构 | 根目录松散文件归类：文档移入 `docs/`（功能实现、完成度跟踪、API 与 Swagger、思维导图、CSV 流程、靠背线序表），历史与一次性产物移入 `archive/`，同步更新目录树、两份 PRD 的文档路径和 `genJqtoolsConfig.js` 的相对依赖 |
 | 2026-07-13 | 新增功能 | 已应用框选模板修改后退出时提供覆盖旧模板、另存为新模板和不保存三种操作 |
 | 2026-07-13 | 优化重构 | 框选拖拽支持方向键组合移动，并为 COP 报告全部图示补齐坐标轴名称和单位 |
 | 2026-07-13 | 修复缺陷 | 修复 COP 轨迹图增加坐标轴名称后绘图区被压缩、轨迹近似无法显示的问题 |
@@ -906,6 +903,9 @@ N > 300：P_i = 2.2 × F(x_i)
 
 | 2026-12-09 | 修复缺陷 | 数据对比页改用标定压强：`NumThresContrast` 的 A、B、B−A 三张热力图原来直接画 `frame.arr`（原始 ADC），与汇总表、实时 2D 的 N/cm² 相差约 40 倍。新增 `getCalibratedPressureValues`，按 `prepareCalibratedPressureMatrix(pressureArr)` 取值（kPa→N/cm²，×0.1）；`pressureDisplayAvailable === false` 或该帧无压强时输出全 null，不再回退 ADC。配色上限改读当前 2D“颜色调节”设置（`normalizeVisualColorSetting`），`ContrastHeatmap` 数值与差值统一三位小数、字号自适应并按色标范围取 `maxAbs`（下限 0.001），放大镜字号 0.6rem 保证小数不出格；面板标题与矩阵标签改为“压强/Pressure”“矩阵：标定压强（N/cm²）”。无头 Edge 在中英文 × 坐垫/靠背 × 1920/1366 下 8 组均无 ADC 字样、无页面错误，坐垫 A 最大 2.863 N/cm² 与汇总表 2.863 一致（旧显示为 ADC 139）；靠背该记录无标定压强，显示 0.000。对比导出仍为 ADC 字段（`matrix_unit: 'ADC'`、`a_adc_total`），未随本次改动调整 |
 | 2026-12-09 | 修复缺陷 | 退出数据对比回到进入前的视图：原 `exitContrast` 固定 `setDisplay('num')`，从 3D 点图进入对比后退出会落到 2D 数字。`equipStore` 新增 `contrastReturnView` / `setContrastReturnView`；`ColAndHistory.startContrast` 在切到对比页前记录当前 `display` 与 `displayType`，`NumThresContrast.exitContrast` 退出时恢复两者并清空记录，无记录时仍回 2D 数字。无头 Edge 验证 3D 点图(back)、2D 数字(sit2D)、3D 数字(sit3D)、无记录兜底四种情况均正确，前端生产构建通过；真机上 3D 视角是否需要额外调用 `actionSit` 未验证 |
+| 2026-12-10 | 修复缺陷 | 恢复实时页右侧「压力重心点 / 压强正态分布图」面板：`13101de`（V2.11 接入）把 `ChartsAside` 右侧 `DraggablePanel`、正态分布 ECharts 初始化和 `renderCenter/renderNormal` 调度注册一并删除，`useMatrixData.computeStats` 也把 `normalDis/center` 固定为 null，导致 1.1.2 起右侧图表消失；仓库内无删除需求记录，按误删恢复。`computeStats` 改为用 `renderedMetrics.pressure`（标定压强 N/cm²，与 2D/3D 同源）计算重心（`calcCentroidRatio`）和逐格正态分布（`buildPressureDisplayNormalDistribution`），靠背只统计 `endiBackOutline` 轮廓内的点，无压强时重心为空；`processSensorFrame` 额外传入 `dimensions` 和靠背轮廓。正态分布标题与横轴改为「压强正态分布图 / 压强(N/cm²)」。数据库 id 45 帧验证：坐垫重心 (0.45, 0.51)、207 点、μ=1.253，靠背重心 (0.40, 0.68)、110 点、μ=0.499，与左侧平均压强 1.253/0.499 N/cm² 一致；无头 Edge 中英文 × 2560/1366 均通过，29 个单元测试文件通过，前端生产构建通过。框选时重心/分布仍按整面计算（框选内统计未恢复） |
+| 2026-12-10 | 配置变更 | 应用版本升至 1.1.9（根 `package.json`、`package-lock.json` 两处与 `client/package-lock.json` 根条目），`版本更新记录.md` 新增 v1.1.9（右侧图表恢复、对比矩阵改标定压强、退出对比回原视图、靠背 2D 数字限轮廓内）。重建并同步 `build/`，生成 `dist/SHROOM-SEAT Setup 1.1.9.exe`（约 214 MB）；`win-unpacked/SHROOM-SEAT.exe` 文件版本 1.1.9，`app.asar` 内版本 1.1.9、`build/assets` 与 `client/build/assets` 一致（含两张图片），服务端含 1.1.8 偏好迁移，`resources/db` 仅 `init.db`，`server/kpa` 未进包，安装目录含 `版本更新记录.md`。rcedit 重试警告照旧出现，版本信息已正确写入 |
+| 2026-12-14 | 修复缺陷 | 数据对比靠背恢复 2D 同款轮廓：`ContrastHeatmap.shouldHideCell` 自 `13101de` 起固定返回 false，靠背 A/B/差值图都画成 50×64 整矩形。`NumThresContrast` 新增 `getBackrestVisibleMask`，按与 `useMatrixData` 相同的规则取轮廓（帧带完整算法结果且有 `backrestDisplayLayout`/`seatDisplayDirection` 时用 `getEndiBackVisibleOutline`，否则用 `isEndiBackVisibleIndex` 固定轮廓），A、B 各用自己帧的轮廓，差值图取两者交集；轮廓外的压强置空，不参与自动配色和差值色标。`ContrastHeatmap` 改为接收 `visibleMask`，主网格、放大镜和放大弹窗同步隐藏轮廓外格子。数据库记录 1795075583866 / 1795075618052 验证：轮廓为头部 0–17 行 × 13–33 列 + 下方整宽，2678/3200 格，与 2D 一致；B 记录轮廓外有 24 个非零压强格（最高 2.85 kPa），现与 2D 一样不显示。无头 Edge 1920/1366 三张图逐格比对 0 差异，坐垫仍为 46×46 整矩形，29 个单元测试文件通过，前端生产构建通过。汇总表指标仍按整帧标定结果计算，未随轮廓调整 |
 
 *变更类型：`新增功能` / `优化重构` / `修复缺陷` / `配置变更` / `文档更新` / `依赖升级` / `初始化`*
 

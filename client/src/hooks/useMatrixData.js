@@ -468,8 +468,18 @@ export function useMatrixData() {
       algorithmMetricsSource: full?.source || null,
     }
     data[key].boxStats = []
-    data[key].normalDis = null
-    data[key].center = null
+    // Center of gravity and the per-cell distribution describe the same calibrated
+    // pressure the 2D/3D views draw (N/cm²); backrest padding outside the outline is ignored.
+    const { width, height } = renderedMetrics.dimensions || {}
+    const outline = renderedMetrics.visibleMask
+    const pressureValues = Array.isArray(renderedMetrics[PRESSURE_METRIC_MODE]) && width > 0 && height > 0
+      ? renderedMetrics[PRESSURE_METRIC_MODE].map((value, index) => (
+        (!outline || outline[index]) && Number.isFinite(value) && value > 0 ? value : 0
+      ))
+      : null
+    const hasPressure = Boolean(pressureValues?.some(value => value > 0))
+    data[key].normalDis = pressureValues ? buildPressureDisplayNormalDistribution(pressureValues, PRESSURE_METRIC_MODE) : null
+    data[key].center = hasPressure ? calcCentroidRatio(pressureValues, width, height) : null
   }
 
   function appendAdcChartStats(target, values, width, height, box, options) {
@@ -789,6 +799,8 @@ export function useMatrixData() {
         validMask: renderedMetricData.validMask[key],
         adc: renderedMetricData.adc[key],
         pointArea: renderedMetricData.pointArea[key],
+        dimensions: renderedMetricData.dimensions[key],
+        visibleMask: fullKey === 'endi-back' ? renderedMetricData.endiBackOutline : null,
         algorithmMetrics: renderedMetricData.algorithmMetrics[key],
         forceDistributionAvailable: renderedMetricData.forceDistributionAvailable[key],
       })

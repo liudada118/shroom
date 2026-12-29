@@ -12,6 +12,7 @@ import { getCalibratedSurfaceMetrics } from '../../util/calibratedSurfaceMetrics
 import { getFullAlgorithmSummary } from '../../util/fullAlgorithmMetrics'
 import { PRESSURE_VISUALIZATION_UNIT, prepareCalibratedPressureMatrix } from '../../util/pressureVisualization'
 import { normalizeVisualColorSetting } from '../../util/visualSettingStorage'
+import { getEndiBackVisibleOutline, isEndiBackVisibleIndex } from '../../util/endiBackVisibleMask'
 import ContrastHeatmap from './ContrastHeatmap'
 import { useTranslation } from 'react-i18next'
 import './contrast.scss'
@@ -317,6 +318,31 @@ function getFrameByProgress(frames = [], progress = 0) {
 function getCalibratedPressureValues(item = {}, width, height) {
     const values = item.pressureDisplayAvailable === false ? null : item.pressureArr
     return prepareCalibratedPressureMatrix(values, width, height)
+}
+
+// The backrest uses the same outline as its 2D view: the recorded layout and direction
+// when the frame carries them, otherwise the fixed 50×64 / 64×50 backrest mask.
+function getBackrestVisibleMask(item = {}, matrixKey, width, height) {
+    const key = String(item.sourceMatrixKey || matrixKey || '')
+    const w = Number(width)
+    const h = Number(height)
+    if ((key !== 'endi-back' && key !== 'back') || !((w === 50 && h === 64) || (w === 64 && h === 50))) return null
+    if (getFullAlgorithmSummary(item.algorithmMetrics)
+        && (item.backrestDisplayLayout || item.seatDisplayDirection || (w === 64 && h === 50))) {
+        return getEndiBackVisibleOutline(w, h, item.seatDisplayDirection, item.backrestDisplayLayout)
+    }
+    return Array.from({ length: w * h }, (_, index) => isEndiBackVisibleIndex(index, w, h))
+}
+
+function combineVisibleMasks(leftMask, rightMask) {
+    if (!leftMask) return rightMask
+    if (!rightMask) return leftMask
+    return leftMask.map((visible, index) => visible && rightMask[index])
+}
+
+// Cells outside the outline carry no displayed value, so they never set colors or the diff scale.
+function applyVisibleMask(values, mask) {
+    return mask ? values.map((value, index) => mask[index] ? value : null) : values
 }
 
 function buildDiffArr(leftArr = [], rightArr = []) {
@@ -697,8 +723,11 @@ export default function NumThresContrast() {
     const rightData = rightFrame?.[activeKey] || {}
     const width = leftData.matrixMeta?.width || rightData.matrixMeta?.width || leftData.width || rightData.width || 32
     const height = leftData.matrixMeta?.height || rightData.matrixMeta?.height || leftData.height || rightData.height || 32
-    const leftDisplayArr = useMemo(() => getCalibratedPressureValues(leftData, width, height), [leftData, width, height])
-    const rightDisplayArr = useMemo(() => getCalibratedPressureValues(rightData, width, height), [rightData, width, height])
+    const leftVisibleMask = useMemo(() => getBackrestVisibleMask(leftData, activeKey, width, height), [leftData, activeKey, width, height])
+    const rightVisibleMask = useMemo(() => getBackrestVisibleMask(rightData, activeKey, width, height), [rightData, activeKey, width, height])
+    const diffVisibleMask = useMemo(() => combineVisibleMasks(leftVisibleMask, rightVisibleMask), [leftVisibleMask, rightVisibleMask])
+    const leftDisplayArr = useMemo(() => applyVisibleMask(getCalibratedPressureValues(leftData, width, height), leftVisibleMask), [leftData, width, height, leftVisibleMask])
+    const rightDisplayArr = useMemo(() => applyVisibleMask(getCalibratedPressureValues(rightData, width, height), rightVisibleMask), [rightData, width, height, rightVisibleMask])
     const diffArr = useMemo(() => buildDiffArr(leftDisplayArr, rightDisplayArr), [leftDisplayArr, rightDisplayArr])
     const colorSetting = useEquipStore(s => s.settingValue?.color)
     const metricColorMax = normalizeVisualColorSetting(colorSetting)
@@ -1197,6 +1226,7 @@ export default function NumThresContrast() {
                             title={copy.baselineA}
                             subtitle={`${copy.frame} ${leftIndex + 1}/${leftFrameCount || 0}`}
                             arr={leftDisplayArr}
+                            visibleMask={leftVisibleMask}
                             width={width}
                             height={height}
                             matrixKey={activeKey}
@@ -1207,6 +1237,7 @@ export default function NumThresContrast() {
                             title={copy.diffMap}
                             subtitle={copy.diffSubtitle}
                             arr={diffArr}
+                            visibleMask={diffVisibleMask}
                             width={width}
                             height={height}
                             matrixKey={activeKey}
@@ -1217,6 +1248,7 @@ export default function NumThresContrast() {
                             title={copy.compareB}
                             subtitle={`${copy.frame} ${rightIndex + 1}/${rightFrameCount || 0}`}
                             arr={rightDisplayArr}
+                            visibleMask={rightVisibleMask}
                             width={width}
                             height={height}
                             matrixKey={activeKey}
@@ -1248,6 +1280,7 @@ export default function NumThresContrast() {
                                 title={copy.baselineA}
                                 subtitle={`${copy.frame} ${leftIndex + 1}/${leftFrameCount || 0}`}
                                 arr={leftDisplayArr}
+                                visibleMask={leftVisibleMask}
                                 width={width}
                                 height={height}
                                 matrixKey={activeKey}
@@ -1259,6 +1292,7 @@ export default function NumThresContrast() {
                                 title={copy.diffMap}
                                 subtitle={copy.diffSubtitle}
                                 arr={diffArr}
+                                visibleMask={diffVisibleMask}
                                 width={width}
                                 height={height}
                                 matrixKey={activeKey}
@@ -1270,6 +1304,7 @@ export default function NumThresContrast() {
                                 title={copy.compareB}
                                 subtitle={`${copy.frame} ${rightIndex + 1}/${rightFrameCount || 0}`}
                                 arr={rightDisplayArr}
+                                visibleMask={rightVisibleMask}
                                 width={width}
                                 height={height}
                                 matrixKey={activeKey}
